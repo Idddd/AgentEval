@@ -7,12 +7,14 @@ type Status = "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
 type Configuration = { id: string; name: string; version?: number };
 type HistoryRun = { id: string; status: Status; createdAt: string; target?: string; targetName?: string; targetVersion?: number };
 type Run = HistoryRun & { phase?: string; completed: number; total: number };
-type Setup = { revision: string; target: string; endpoint: string | null; demo: boolean; datasets: { id: string; name: string; version: number }[] };
+type Endpoint = { provider: string; id: string; name: string; isDefault: boolean };
+const endpointKey = (provider: string, id: string) => JSON.stringify([provider, id]);
+type Setup = { supportsEndpointSelection?: boolean; endpoints?: Endpoint[]; endpointError?: string; revision: string; target: string; endpoint: string | null; demo: boolean; datasets: { id: string; name: string; version: number }[] };
 type Report = {
   status: Status; total: number; offset: number; nextOffset?: number | null; matched: number; mismatches: number; errors: number;
   rows: { id: string; status: "PASS" | "FAIL" | "ERROR"; httpStatus?: number; labels: { expected?: string; observed?: string }[] }[];
 };
-type Pending = { key: string; revision: string; target?: string };
+type Pending = { key: string; revision: string; target?: string; endpoint?: { provider: string; guardrail_id: string } };
 class EvaluationFailure extends Error {
   constructor(message: string, readonly code: string, readonly status: number) { super(message); }
 }
@@ -29,7 +31,7 @@ export function IndependentEvaluation({ guardrail, version, demo = false, roleHe
   const path = demo ? "/api/guardrail-evaluation" : "/api/nmgr/guardrail-evaluation";
   const storageKey = `nmgr-independent:${path}:${connectionRevision ?? ""}:${guardrail}@${version}`;
   const request = useMemo(() => async <T,>(signal: AbortSignal, query: Record<string, string> = {}, pending?: Pending): Promise<T> => {
-    const params = new URLSearchParams({ guardrail, version: String(version), ...query, ...(pending ? { revision: pending.revision, ...(pending.target && { target: pending.target }) } : {}) });
+    const params = new URLSearchParams({ guardrail, version: String(version), ...query, ...(pending ? { revision: pending.revision, ...(pending.target && { target: pending.target }), ...pending.endpoint } : {}) });
     let response: Response;
     try {
       response = await fetch(`${path}?${params}`, {
@@ -54,6 +56,10 @@ export function IndependentEvaluation({ guardrail, version, demo = false, roleHe
 
   const [configurations, setConfigurations] = useState<Configuration[] | null>(null);
   const [target, setTarget] = useState(() => loadPending(storageKey)?.target ?? "");
+  const [endpointChoice, setEndpointChoice] = useState(() => {
+    const endpoint = loadPending(storageKey)?.endpoint;
+    return endpoint ? endpointKey(endpoint.provider, endpoint.guardrail_id) : "";
+  });
   const [selectionError, setSelectionError] = useState("");
   const [mock, setMock] = useState(false);
   const [setup, setSetup] = useState<Setup | null>(null);
@@ -97,8 +103,17 @@ export function IndependentEvaluation({ guardrail, version, demo = false, roleHe
     const controller = new AbortController();
     setSelectionError("");
     setSetup(null);
-    void request<{ setup: Setup }>(controller.signal, { target }).then(value => {
-      if (!controller.signal.aborted) setSetup(value.setup);
+    void request<{ setup: Setup }>(controller.signal, { target }).then(async ({ setup: initial }) => {
+      if (controller.signal.aborted) return;
+      setSetup(initial);
+      if (!initial.supportsEndpointSelection) return;
+      // Run is available as soon as the suite loads, even if its optional registry is slow.
+      try {
+        const { setup: options } = await request<{ setup: Setup }>(controller.signal, { target, includeEndpoints: "true" });
+        if (!controller.signal.aborted) setSetup(options);
+      } catch (error) {
+        if (!controller.signal.aborted) setSetup({ ...initial, endpointError: (error as Error).message });
+      }
     }).catch(error => { if (!controller.signal.aborted) setSelectionError(error.message); });
     return () => controller.abort();
   }, [request, configurations, target]);
@@ -149,8 +164,10 @@ export function IndependentEvaluation({ guardrail, version, demo = false, roleHe
 
   const selectedRun = run?.id === runId ? run : null;
   function chooseRun(next: string) {
+    if (next === runId) return;
     setReport(null); setOffset(0); setTrackError(""); selectRun(next);
   }
+  const selectedEndpoint = setup?.endpoints?.find(option => endpointChoice ? endpointKey(option.provider, option.id) === endpointChoice : option.isDefault);
   async function submit() {
     if (!setup || sending.current || loadError || (configurations && setup.target !== target)) return;
     if (pending && pending.revision !== setup.revision) {
@@ -158,7 +175,8 @@ export function IndependentEvaluation({ guardrail, version, demo = false, roleHe
       return;
     }
     const controller = new AbortController();
-    const attempt = pending ?? { key: crypto.randomUUID(), revision: setup.revision, ...(configurations && { target }) };
+    const attempt = pending ?? { key: crypto.randomUUID(), revision: setup.revision, ...(configurations && { target }),
+      ...(selectedEndpoint && !selectedEndpoint.isDefault && { endpoint: { provider: selectedEndpoint.provider, guardrail_id: selectedEndpoint.id } }) };
     remember(attempt);
     sending.current = controller;
     setSubmitting(true);
@@ -183,7 +201,7 @@ export function IndependentEvaluation({ guardrail, version, demo = false, roleHe
   const running = selectedRun?.status === "RUNNING";
   const progress = selectedRun ? Math.min(selectedRun.completed, selectedRun.total) : 0;
   const phase = selectedRun?.phase?.toUpperCase();
-  const status = !selectedRun ? "Checking run" : running ? phase === "QUEUED" ? "Queued" : phase === "FINALIZING" || phase === "SCORING" ? "Finalizing" : "Running"
+  const status = !selectedRun ? "Checking run" : running ? demo && phase === "QUEUED" ? "Queued" : phase === "FINALIZING" || phase === "SCORING" ? "Finalizing" : "Running"
     : selectedRun.status === "COMPLETED" ? report && report.errors > 0 ? "Completed with errors" : report && report.mismatches > 0 ? "Completed with mismatches" : "Completed" : selectedRun.status === "FAILED" ? "Run failed" : "Cancelled";
   const formatLabels = (row: Report["rows"][number], field: "expected" | "observed") =>
     row.labels.map(label => label[field] ?? "—").join(" / ") || "—";
@@ -196,7 +214,7 @@ export function IndependentEvaluation({ guardrail, version, demo = false, roleHe
     </div>
     {configurations && <div className="nm-ie-controls"><label>Evaluation configuration
       <select value={target} disabled={submitting || !!pending} onChange={event => {
-        setTarget(event.target.value); setSetup(null); setSelectionError(""); setSubmitError(""); chooseRun("");
+        setTarget(event.target.value); setEndpointChoice(""); setSetup(null); setSelectionError(""); setSubmitError(""); chooseRun("");
       }}>
         <option value="" disabled>{configurations.length ? "Select an evaluation" : "No evaluation configurations available"}</option>
         {configurations.map(config => <option key={config.id} value={config.id}>{config.name}{config.version != null ? ` · v${config.version}` : ""}</option>)}
@@ -208,8 +226,19 @@ export function IndependentEvaluation({ guardrail, version, demo = false, roleHe
       : !setup ? (!selectionError && (!configurations || target) && <p role="status">Loading evaluation configuration…</p>) : <>
         <div className="nm-ie-meta">
           <div><span>Dataset</span><strong>{setup.datasets.map(dataset => `${dataset.name} · v${dataset.version}`).join(", ")}</strong></div>
-          <div><span>Endpoint</span><strong>{setup.endpoint ?? "—"}</strong></div>
+          {setup.endpoints === undefined && <div><span>Endpoint</span><strong>{setup.endpoint ?? "—"}</strong></div>}
         </div>
+        {setup.endpointError && <div role="alert" className="nm-ie-error">{setup.endpointError} <Button variant="outline" size="sm" onClick={() => reloadSetup(i => i + 1)}>Retry endpoint list</Button></div>}
+        {setup.endpoints && <div className="nm-ie-controls"><label>Default Guardrail endpoint
+          <select aria-label="Default Guardrail endpoint" disabled={submitting || !!pending}
+            value={selectedEndpoint ? endpointKey(selectedEndpoint.provider, selectedEndpoint.id) : ""}
+            onChange={event => { setEndpointChoice(event.target.value); setSubmitError(""); chooseRun(""); }}>
+            <option value="">Use evaluation settings</option>
+            {setup.endpoints.map(option => <option key={endpointKey(option.provider, option.id)} value={endpointKey(option.provider, option.id)}>
+              {option.name} · {option.provider}{option.isDefault ? " (default)" : ""}
+            </option>)}
+          </select>
+        </label></div>}
         <div className="nm-ie-controls">
           <Button disabled={submitting || (!pending && running) || (!!pending && pending.revision !== setup.revision)} onClick={() => void submit()}>
             {submitting ? <LoaderCircle aria-hidden className="nm-ie-spin" size={16} /> : <FlaskConical aria-hidden size={16} />}

@@ -68,12 +68,38 @@ F5 真实目录导入新增 `POST /api/nmgr/v1/integrations/f5/imports`（请求
 | 任务列表 / 详情 | `GET /jobs`、`GET /jobs/{id}` | ID 是资源 ID，返回它当前任务，后续流程可能替换它 |
 | 推进 / 对账恢复 | `POST /jobs/{id}/advance`、`POST /jobs/{id}/reconcile` | 一次推进一步；GET 不会执行任务，没有自动后台 worker |
 | Trace | `GET /audit-events` | 配置操作历史，非会话流量 trace |
-| Dashboard | `GET /dashboard/summary` | 发布配置数量、待审批和失败任务数；未接流量指标为 null |
+| Dashboard | `GET /dashboard/summary?unit=ISS` | 当前可见范围的发布数量及最近十分钟的扫描、放行、拦截、修改、错误和风险发现。省略 unit 查询全部可见单位 |
+| Dashboard 策略下钻 | `GET /dashboard/summary?detailProfile={profileId}` | 使用 Marketplace Profile ID，读取绑定的 NeMo Policy 执行次数、平均耗时、错误、命中和拦截 |
+| Profile 运行模式 | `GET /profiles/{id}/protection-mode` | 查询目标模式、Runner 生效模式、generation、确认数量和审批记录 |
+| 提议或审批模式 | `POST /profiles/{id}/protection-mode` | User 提交 propose、mode、expectedGeneration、reason。同单位其他 User Admin 按 proposalId 提交 approve 或 reject。每个动作都传 requestId |
 | 导入 NeMo 已有资源 | `POST /integrations/nemo/imports` | body `{}`；同步执行，完成原子合并后 200；再刷新相应列表 |
-| 能力检查 | `GET /capabilities` | Measure、Feedback、runtimeControl、runners 当前 unavailable |
+| 能力检查 | `GET /capabilities` | runtimeControl 支持已发布并绑定的 NeMo Profile。Measure、Feedback 和全局 Runner 监控仍不可用 |
 | Connection Settings | 原 `/api/nmgr/connection`、`/connection/test` | GET/POST/DELETE 配置状态，POST 独立探测 |
 
 所有资源列表都只返回当前身份可见范围。外部导入资源可读，不开放修改、审批和发布。
+
+### Dashboard 数据口径
+
+扫描统计需要 NeMo 项目令牌的 `runtime:read`。模式读写分别需要 `guardrails:read` 和 `guardrails:write`，并沿用 Marketplace 的工作区身份校验。摘要统计 Runner 上报的输入和输出检查点，一次调用可以产生多个检查点。Critical 和 Warning 分别来自 critical 和 high 级别的风险发现。错误数独立统计。
+
+已读完整窗口且无事件时返回 0。权限不足、覆盖不完整或字段缺失时相应值为 null，前端显示 —。摘要最多覆盖 32 个不同的 NeMo 绑定，每个绑定读取 5 页、每页 200 条。仅对展开的 Profile 读取最多 24 条事件的策略明细，不读取请求正文。超限时参见 `issues`。当前模式操作仅适用于整个 Profile；F5 和单条 Policy 的运行模式没有接入。
+
+### Bypass 实测与后续改动（2026-12-01）
+
+V3 已接入 Profile 级模式申请、独立审批和 Runner 生效状态。审批使用发布绑定及 NeMo generation 检查并发更新。Dashboard 的策略下钻读取发布时的 `plan.policy_bindings`，草稿变更后仍能定位实际发布的 Policy 版本。
+
+本地 Marketplace Demo 通过 API 分别以 User 和 User Admin 操作，连接真实 NeMo Runner（`9a1971b`）。对同一测试 Profile、同一端点、同一输入连续验证：
+
+| 阶段 | 扫描结果 |
+|---|---|
+| 原模式 enforce | blocked |
+| 提议 bypass，等待审批 | blocked |
+| 批准 bypass，Runner 确认 1/1，generation 10 | cleared |
+| 恢复 enforce，Runner 确认 1/1，generation 11 | blocked |
+
+**单条 Guardrail 的 Bypass 是后续方案。** Marketplace 中的一条 Guardrail 对应 NeMo Policy。建议把开关限定到项目、已发布的 Profile 版本及其绑定的 Policy 版本。Marketplace 复用提议和独立审批；NeMo Controller 需要支持按 Policy 下发状态和跟踪 Runner 确认；Runner 需要在输入、输出和流式扫描中仅跳过目标 Policy 的规则，并记录 `bypassed`。一次检测步骤可能包含多条 Policy 的规则。
+
+验收时，让 Profile A 绑定两条 Policy，并让 Profile B 复用其中一条。仅在 A 中旁路该 Policy 后，分别验证目标规则放行、A 的其余规则继续拦截、B 继续拦截，以及恢复后目标规则重新拦截。
 
 ### 前端字段对照
 

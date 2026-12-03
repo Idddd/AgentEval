@@ -13,6 +13,19 @@ function fixture() {
   const remote = { request: async (path: string) => { if (!responses[path]) throw Error("unavailable"); return structuredClone(responses[path]); } };
   return { service: new NmgrService(db, "import-test"), db, remote, responses };
 }
+it("imports policy references from the released plan even after the draft removes the policy", async () => {
+  const f = fixture(), detail = f.responses["/guardrails/profile-a"];
+  detail.draftConfig.policyBindings = [];
+  detail.versions[0].plan = { policy_bindings: [{ policy_id: "policy-a", policy_version: "0.9", enabled_rule_ids: ["previous-rule"], enabled_rails: ["output"] }] };
+  const snapshot = await f.service.importResources(actor, f.remote);
+  const policy = snapshot.state.entities.find(e => e.kind === "Guardrail")!;
+  const profile = snapshot.state.entities.find(e => e.kind === "Profile")!;
+  expect(profile.refs).toEqual([]);
+  expect(profile.deployedRefs).toEqual([policy.id]);
+  expect(snapshot.bindings[`${profile.id}@1`]?.publishedRefs?.[policy.id]).toEqual({
+    policyId: "policy-a", policyVersion: "0.9", enabledRuleIds: ["previous-rule"], enabledRails: ["output"],
+  });
+});
 it("imports actual IDs and published rules, links Profiles, and is idempotent", async () => {
   const f = fixture();
   const first = await f.service.importResources(actor, f.remote);

@@ -223,3 +223,26 @@ it("coordinates shared Scanner access across F5 jobs without blocking NeMo", asy
   await f.cmd(tech, { type: "advance", id: "f5-second" });
   expect(f.calls.filter(c => c.path === "/scanners" && c.method === "POST")).toHaveLength(2);
 });
+
+it("retains a second suite submitted during an F5 remote write and promotes it after the first result", async () => {
+  const f = fixture();
+  await f.cmd(user, { type: "create", draft });
+  await f.cmd(tech, { type: "action", id: draft.id, action: "implement", provider: "F5", config });
+  const submit = (input: string) => f.cmd(tech, { type: "evaluate", id: draft.id, dataset: input, cases: [{ input, expected: "block", phase: "input" }] });
+  const first = await submit("first secret");
+  const original = f.f5.request.bind(f.f5);
+  let entered!: () => void, release!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const paused = new Promise<void>(resolve => { release = resolve; });
+  f.f5.request = async (...args) => { entered(); await paused; return original(...args); };
+  const working = f.cmd(tech, { type: "advance", id: draft.id });
+  await started;
+  const second = await submit("second secret");
+  release();
+  await working;
+  const final = await f.advance();
+  expect(f.scanners.size).toBe(2);
+  expect(final.state.entities[0]?.runs.map(run => run.dataset)).toEqual(["second secret", "first secret"]);
+  expect(final.evaluationJobs?.[second.acceptedEvaluation!]?.runId).toBe(final.state.entities[0]?.runs[0]?.id);
+  expect(final.evaluationJobs?.[first.acceptedEvaluation!]?.runId).toBe(final.state.entities[0]?.runs[1]?.id);
+});

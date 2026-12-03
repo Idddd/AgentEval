@@ -77,7 +77,7 @@ it("manages the strict browser origin list from Advanced settings without saving
   });
   vi.stubGlobal("fetch", fetcher);
   render(<ConnectionSetup onConnected={connected} onRetry={() => {}} />);
-  fireEvent.click(screen.getByText("Advanced settings (optional)"));
+  fireEvent.click(screen.getByText("Advanced settings"));
   fireEvent.change(await screen.findByLabelText("Tech user token"), { target: { value: "tech-user-token" } });
   fireEvent.click(screen.getByRole("button", { name: "Load allowed origins" }));
   await screen.findByText("Allowed origins loaded.");
@@ -147,7 +147,7 @@ it("saves and restores only Evaluate from the fallback controls", async () => {
   });
   vi.stubGlobal("fetch", fetcher);
   render(<ConnectionSetup onConnected={connected} onRetry={() => {}} />);
-  await screen.findByText(/Using deployment settings/);
+  await screen.findByText("https://primary.internal");
   fireEvent.change(screen.getByLabelText("NeMo URL"), { target: { value: "https://leave-this-alone.internal/api/v1" } });
   fireEvent.change(screen.getByLabelText("Evaluate URL"), { target: { value: "https://backup.internal" } });
   fireEvent.click(screen.getByRole("button", { name: "Save Evaluate fallback" }));
@@ -266,16 +266,19 @@ it("offers optional settings in the default connection page and saves masked rep
   vi.stubGlobal("fetch", fetcher);
   render(<ConnectionSetup onConnected={connected} onRetry={() => {}} />);
   await screen.findByRole("button", { name: "Use deployment settings" });
-  fireEvent.click(screen.getByText("Advanced settings (optional)"));
+  fireEvent.click(screen.getByText("Advanced settings"));
   fireEvent.change(screen.getByLabelText("Workspace ID"), {
     target: { value: "uat-fixed" },
   });
+  fireEvent.click(screen.getByText("Database TLS"));
   fireEvent.change(screen.getByLabelText("Database TLS"), {
     target: { value: "url" },
   });
+  fireEvent.click(screen.getByText("Trusted CA"));
   fireEvent.change(screen.getByLabelText("Trusted CA"), {
     target: { value: "system" },
   });
+  fireEvent.click(screen.getByText("F5 integration"));
   fireEvent.change(screen.getByLabelText("F5 integration"), {
     target: { value: "disabled" },
   });
@@ -356,7 +359,7 @@ it("keeps fallback and advanced settings on the default V3 route when deployment
     ),
   );
   render(<NmgrMode />);
-  await screen.findByText("Advanced settings (optional)");
+  await screen.findByText("Advanced settings");
   expect(screen.getByLabelText("NeMo URL")).toBeTruthy();
   expect(screen.getByLabelText("Database URL")).toBeTruthy();
   expect(window.location.pathname).toBe("/v3/guardrails");
@@ -427,8 +430,12 @@ it("shows F5 beside NeMo, tests its URL without sending the token, and saves ent
   render(<ConnectionSetup onConnected={connected} onRetry={() => {}} />);
   await screen.findByRole("button", { name: "Use deployment settings" });
   const mode = screen.getByLabelText("F5 integration");
-  expect(mode.closest("details")).toBeNull();
+  expect(mode.closest("details")?.open).toBe(false);
+  fireEvent.click(screen.getByText("F5 integration"));
+  expect(mode.closest("details")?.open).toBe(true);
   fireEvent.change(mode, { target: { value: "enabled" } });
+  fireEvent.click(screen.getByText("F5 integration"));
+  expect(mode.closest("details")?.open).toBe(false);
   fireEvent.change(screen.getByLabelText("F5 URL"), { target: { value: "https://f5.example/backend/v1" } });
   fireEvent.change(screen.getByLabelText("F5 Token"), { target: { value: "private-f5-token" } });
   expect((screen.getByLabelText("F5 Token") as HTMLInputElement).type).toBe("password");

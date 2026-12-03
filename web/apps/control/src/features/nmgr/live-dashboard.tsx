@@ -1,27 +1,57 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
-import { ProtectionSummary } from "./protection-summary";
+import { ProtectionSummary, percentage } from "./protection-summary";
 import { EnforcementList } from "./enforcement-list";
-import { deployedEntity, type Entity, type Role, type State } from "./model";
-import type { NmgrBinding } from "../../../marketplace-server/nmgr";
+import { LiveProfileMode } from "./live-profile-mode";
+import { useLiveDashboardRead } from "./use-live-dashboard-read";
+import { deployedEntity, type Entity, type State } from "./model";
+import type { NmgrActor, NmgrBinding } from "../../../marketplace-server/nmgr";
 
-export function LiveDashboard({ state, bindings, role, onCreate, onOpen }: {
-  state: State; bindings: Record<string, NmgrBinding>; role: Role; onCreate: () => void; onOpen: (item: Entity) => void;
-}) {
+import type { dashboardTelemetry } from "../../../marketplace-server/nmgr-dashboard";
+
+type Summary = Awaited<ReturnType<typeof dashboardTelemetry>> & { counts: { profiles: number; guardrails: number } };
+type Traffic = Summary["metrics"];
+type ProfileStats = Summary["profiles"][string];
+type PolicyStats = NonNullable<ProfileStats["policies"]>[string];
+const unavailable: Traffic = { runtimeConnected: false, traffic: null, passed: null, blocked: null, modified: null, errors: null };
+const noExecutions: PolicyStats = { scans: 0, avgMs: null, errors: 0, detected: 0, blocked: 0 };
+
+type DashboardProps = {
+  state: State; bindings: Record<string, NmgrBinding>; actor: NmgrActor; headers: HeadersInit; refresh: number;
+  onCreate: () => void; onOpen: (item: Entity) => void;
+};
+export function LiveDashboard({ state, bindings, actor, headers, refresh, onCreate, onOpen }: DashboardProps) {
   const [unit, setUnit] = useState("All");
-  const units = [...new Set(state.entities.map(item => item.unit))].sort();
+  const [expanded, setExpanded] = useState("");
+  const published = state.entities.filter(item => item.deployed != null).map(deployedEntity);
+  const units = [...new Set([...state.entities.map(item => item.unit), ...published.map(item => item.unit)])].sort();
   const activeUnit = units.includes(unit) ? unit : "All";
-  const published = state.entities.filter(item => item.deployed != null).map(deployedEntity).filter(item => activeUnit === "All" || item.unit === activeUnit);
-  const profiles = published.filter(item => item.kind === "Profile");
+  const visible = published.filter(item => activeUnit === "All" || item.unit === activeUnit);
+  const profiles = visible.filter(item => item.kind === "Profile");
+  const selected = profiles.find(item => item.id === expanded);
+  const params = new URLSearchParams();
+  if (activeUnit !== "All") params.set("unit", activeUnit);
+  if (selected && selected.provider !== "F5") params.set("detailProfile", selected.id);
+  const path = `/api/nmgr/v1/dashboard/summary${params.size ? `?${params}` : ""}`;
+  const result = useLiveDashboardRead<Summary>(path, headers, refresh);
+  const summary = result?.data?.metrics && result.data.counts ? result.data : undefined;
+  const metrics = summary?.metrics ?? unavailable;
   return <>
     <div className="nm-card nm-padding mb-4"><label className="nm-select nm-live-unit-filter"><span>Control Unit</span>
-      <select aria-label="Control Unit" value={activeUnit} onChange={event => setUnit(event.target.value)}>
+      <select aria-label="Control Unit" value={activeUnit} onChange={event => { setUnit(event.target.value); setExpanded(""); }}>
         {["All", ...units].map(value => <option key={value}>{value}</option>)}
       </select></label></div>
-    <ProtectionSummary scans={[]} profiles={profiles.length} guardrails={published.filter(item => item.kind === "Guardrail").length} onNewGuardrail={role === "User" ? onCreate : undefined} />
-    <p className="nm-muted nm-live-metrics-note">Traffic metrics are not connected. Unconnected metrics display 0. Resource counts show published configurations; runtime protection is not verified.</p>
-    <EnforcementList profiles={profiles} state={state} role={role} alertCounts={new Map()} onModeChange={() => {}} runtimeConnected={false}
-      renderOperations={profile => <LiveProfileOperations profile={profile} state={state} bindings={bindings} onOpen={onOpen} />} />
+    <ProtectionSummary metrics={metrics} profiles={summary?.counts.profiles ?? profiles.length} guardrails={summary?.counts.guardrails ?? visible.filter(item => item.kind === "Guardrail").length} onNewGuardrail={actor.role === "User" ? onCreate : undefined} />
+    <div className="nm-muted nm-live-metrics-note">
+      {result === undefined ? <p role="status">Loading traffic metrics…</p> : !metrics.runtimeConnected && <p>Traffic metrics unavailable.</p>}
+      {!!result?.error && <p role="alert">{result.error}</p>}
+      {summary?.issues?.map((issue, index) => <p key={index}>{issue}</p>)}
+      <p>— indicates an unavailable measurement.</p>
+    </div>
+    <EnforcementList publishedCount={p => p.imported && !bindings[`${p.id}@${p.deployed}`]?.publishedRefs ? undefined : p.deployedRefs.length} profiles={profiles} state={state} role={actor.role} alertCounts={new Map(Object.entries(summary?.profiles ?? {}))} onModeChange={() => {}} live
+      expandedProfile={selected?.id ?? ""} onExpandedProfileChange={setExpanded}
+      renderOperations={profile => <LiveProfileOperations key={JSON.stringify([profile.id, profile.deployed, bindings[`${profile.id}@${profile.deployed}`]?.guardrailId])}
+        profile={profile} state={state} bindings={bindings} actor={actor} headers={headers} refresh={refresh} stats={summary?.profiles?.[profile.id]} onOpen={onOpen} />} />
   </>;
 }
 
@@ -41,23 +71,36 @@ function publishedGuardrail(guardrail: Entity | undefined, profile: Entity, bind
   return revision ? guardrail.revisions?.[Number(revision)] ?? (Number(revision) === guardrail.version ? guardrail : undefined) : undefined;
 }
 
-function LiveProfileOperations({ profile, state, bindings, onOpen }: { profile: Entity; state: State; bindings: Record<string, NmgrBinding>; onOpen: (item: Entity) => void }) {
+function LiveProfileOperations({ profile, state, bindings, actor, headers, refresh, stats, onOpen }: Omit<DashboardProps, "onCreate"> & { profile: Entity; stats: ProfileStats | undefined }) {
+  const metrics = stats?.metrics;
   return <section className="nm-dashboard-profile-operations space-y-4" aria-label={`Operations for ${profile.name}`}>
-    <div className="flex flex-wrap justify-end gap-2"><Button variant="outline" size="sm" disabled>Bypass Profile</Button><Button variant="outline" size="sm" disabled>Submit for approval</Button></div>
-    <p className="nm-muted">Runtime control is not connected. Monitoring, Preventing and Bypass are unavailable; all traffic metrics below display 0.</p>
+    {profile.provider === "F5" ? <p className="nm-muted">Runtime protection mode unavailable for F5 Profiles.</p> : <LiveProfileMode profile={profile} actor={actor} headers={headers} refresh={refresh} />}
+    <section aria-label="Profile traffic" className="nm-card nm-padding"><h3>Profile traffic · Last 10 minutes</h3>
+      <dl className="nm-operation-card-metrics">
+        {([["Scans", metrics?.traffic], ["Pass", metrics?.passed], ["Block", metrics?.blocked], ["Modify", metrics?.modified], ["Errors", metrics?.errors]] as const)
+          .map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value ?? "—"}</dd></div>)}
+      </dl>
+    </section>
     <div className="nm-operation-cards" data-profile-layout="cards">
       {profile.deployedRefs.map(id => {
         const guardrail = state.entities.find(item => item.id === id && item.kind === "Guardrail");
         const published = publishedGuardrail(guardrail, profile, bindings);
+        const policyId = bindings[`${profile.id}@${profile.deployed}`]?.publishedRefs?.[id]?.policyId
+          ?? bindings[`${id}@${guardrail?.deployed}`]?.policyId ?? guardrail?.imported?.remoteId;
+        const policy = policyId && stats?.policies ? stats.policies[policyId] ?? noExecutions : undefined;
         return <article key={id} className="nm-operation-card rounded-lg border bg-white" aria-label={published?.name ?? id}>
           <header className="nm-operation-card-header"><div className="min-w-0 flex-1 space-y-2">
-            <strong>{published?.name ?? id}</strong><div className="flex flex-wrap gap-2 text-xs"><span className="nm-badge">{published?.provider ?? profile.provider ?? "NeMo"}</span><span className="nm-badge">Not connected</span>{!published && <span className="nm-muted">Published metadata unavailable</span>}</div>
-          </div><div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled>Monitoring</Button><Button size="sm" variant="outline" disabled>Preventing</Button><Button size="sm" variant="outline" disabled>Bypass</Button></div></header>
-          <dl className="nm-operation-card-metrics">{["Scans", "Avg response", "Error", "Detected", "Block"].map(label => <div key={label}><dt>{label}</dt><dd>{label === "Avg response" ? "0 ms" : "0"}{!["Scans", "Avg response"].includes(label) && <small>0.00%</small>}</dd></div>)}</dl>
-          <div className="border-t p-4 space-y-3"><p className="nm-muted text-xs">Guardrail Bypass applies only within this Profile. Other Guardrails and Profiles are unaffected.</p>{guardrail && <Button size="sm" variant="outline" onClick={() => onOpen(guardrail)}>View Guardrail</Button>}</div>
+            <strong>{published?.name ?? id}</strong><div className="flex flex-wrap gap-2 text-xs"><span className="nm-badge">{published?.provider ?? profile.provider ?? "NeMo"}</span>{!published && <span className="nm-muted">Published metadata unavailable</span>}</div>
+          </div></header>
+          <dl className="nm-operation-card-metrics">
+            <div><dt>Scans</dt><dd>{policy?.scans ?? "—"}</dd></div>
+            <div><dt>Avg response</dt><dd>{policy?.avgMs == null ? "—" : `${Number(policy.avgMs.toFixed(2))} ms`}</dd></div>
+            {([["Error", policy?.errors], ["Detected", policy?.detected], ["Block", policy?.blocked]] as const).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value ?? "—"}<small>{percentage(value, policy?.scans)}</small></dd></div>)}
+          </dl>
+          {guardrail && <div className="border-t p-4"><Button size="sm" variant="outline" onClick={() => onOpen(guardrail)}>View Guardrail</Button></div>}
         </article>;
       })}
-      {!profile.deployedRefs.length && <p className="nm-empty">No published Guardrail references.</p>}
+      {!profile.deployedRefs.length && <p className="nm-empty">{profile.imported && !bindings[`${profile.id}@${profile.deployed}`]?.publishedRefs ? "Published Guardrail references unavailable." : "No published Guardrail references."}</p>}
     </div>
     <Button variant="outline" onClick={() => onOpen(profile)}>View Profile configuration</Button>
   </section>;

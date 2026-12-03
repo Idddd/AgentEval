@@ -12,6 +12,7 @@ export function ConnectionField({
   loading,
   multiline,
   onChange,
+  action,
   children,
 }: {
   field: string;
@@ -23,6 +24,7 @@ export function ConnectionField({
   loading: boolean;
   multiline?: boolean;
   onChange: (value: string) => void;
+  action?: ReactNode;
   children?: ReactNode;
 }) {
   const [shown, setShown] = useState(false);
@@ -47,28 +49,31 @@ export function ConnectionField({
           {loading ? "Checking…" : configured ? "Configured" : "Not configured"}
         </span>
       </div>
-      <div className="nm-connection-input">
-        {multiline ? (
-          <textarea
-            {...common}
-            rows={4}
-            className="nm-connection-certificate"
-            style={
-              { WebkitTextSecurity: shown ? "none" : "disc" } as CSSProperties
-            }
-          />
-        ) : (
-          <Input {...common} type={shown ? "text" : "password"} />
-        )}
-        <button
-          type="button"
-          aria-label={`${shown ? "Hide" : "Show"} ${label}`}
-          aria-pressed={shown}
-          disabled={disabled}
-          onClick={() => setShown(!shown)}
-        >
-          {shown ? <EyeOff size={16} /> : <Eye size={16} />}
-        </button>
+      <div className="nm-connection-entry">
+        <div className="nm-connection-input">
+          {multiline ? (
+            <textarea
+              {...common}
+              rows={4}
+              className="nm-connection-certificate"
+              style={
+                { WebkitTextSecurity: shown ? "none" : "disc" } as CSSProperties
+              }
+            />
+          ) : (
+            <Input {...common} type={shown ? "text" : "password"} />
+          )}
+          <button
+            type="button"
+            aria-label={`${shown ? "Hide" : "Show"} ${label}`}
+            aria-pressed={shown}
+            disabled={disabled}
+            onClick={() => setShown(!shown)}
+          >
+            {shown ? <EyeOff size={16} /> : <Eye size={16} />}
+          </button>
+        </div>
+        {action}
       </div>
       <p className="nm-muted">{hint}</p>
       {children}

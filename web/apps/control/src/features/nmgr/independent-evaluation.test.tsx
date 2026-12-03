@@ -19,13 +19,16 @@ it("selects a live configuration and displays its report on the active Guardrail
     const url = new URL(path, "http://localhost"); calls.push(url);
     const params = url.searchParams;
     if (init?.method === "POST") {
-      start(params.get("target"), params.get("revision"));
+      start(params.get("target"), params.get("revision"), params.get("provider"), params.get("guardrail_id"));
       return Response.json({ run: row }, { status: 202 });
     }
     if (params.has("report")) return Response.json({ report });
     if (params.has("run")) return Response.json({ run: row });
     if (params.get("target") === "empty") return Response.json({ error: { code: "evaluation_datasets_missing", message: "Publish a dataset." } }, { status: 422 });
-    if (params.has("target")) return Response.json({ setup, history: [] });
+    if (params.has("target")) return Response.json({ setup: { ...setup, endpoints: [
+      { id: "main", provider: "f5", name: "Primary", isDefault: true },
+      { id: "main", provider: "nemo guardrail", name: "Alternative", isDefault: false },
+    ] }, history: [] });
     return Response.json({ configurations: [{ id: "empty", name: "Draft" }, option], history: start.mock.calls.length ? [row] : [] });
   }));
   const first = render(<IndependentEvaluation guardrail="banking" version={2} />);
@@ -34,10 +37,12 @@ it("selects a live configuration and displays its report on the active Guardrail
   fireEvent.change(select, { target: { value: "empty" } });
   expect((await screen.findByRole("alert")).textContent).toContain("Publish a dataset");
   fireEvent.change(select, { target: { value: option.id } });
-  await screen.findByText(setup.endpoint);
+  const endpoint = await screen.findByRole("combobox", { name: "Default Guardrail endpoint" });
+  expect((endpoint as HTMLSelectElement).selectedOptions[0]?.textContent).toContain("Primary");
+  fireEvent.change(endpoint, { target: { value: JSON.stringify(["nemo guardrail", "main"]) } });
   fireEvent.click(screen.getByRole("button", { name: "Run evaluation" }));
   expect(await screen.findByRole("table", { name: "Evaluation case results" })).toBeTruthy();
-  expect(start).toHaveBeenCalledWith("smoke", "7:1");
+  expect(start).toHaveBeenCalledWith("smoke", "7:1", "nemo guardrail", "main");
   expect(screen.getByText("Demo evaluation · Release suite · v6")).toBeTruthy();
   first.unmount();
   render(<IndependentEvaluation guardrail="banking" version={2} />);
@@ -85,4 +90,33 @@ it("recovers an unacknowledged submission using the same idempotency key", async
   expect(keys).toHaveLength(2);
   expect(keys[0]).toBeTruthy();
   expect(keys[1]).toEqual(keys[0]);
+});
+
+it.each(["empty", "slow"])("runs without sending overrides when endpoint discovery is %s", async registry => {
+  const starts: URL[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
+    const url = new URL(path, "http://localhost"), params = url.searchParams;
+    if (init?.method === "POST") { starts.push(url); return Response.json({ run: completed }, { status: 202 }); }
+    if (params.has("report")) return Response.json({ report });
+    if (params.has("run")) return Response.json({ run: completed });
+    if (params.has("includeEndpoints")) {
+      if (registry === "slow") return new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      });
+      return Response.json({ setup: { ...setup, endpoint: null, endpoints: [] }, history: [] });
+    }
+    if (params.has("target")) return Response.json({ setup: { ...setup, endpoint: null, supportsEndpointSelection: true }, history: [] });
+    return Response.json({ configurations: [{ id: "smoke", name: "Suite" }], history: [] });
+  }));
+  render(<IndependentEvaluation guardrail="banking" version={1} />);
+  fireEvent.change(await screen.findByLabelText("Evaluation configuration"), { target: { value: "smoke" } });
+  if (registry === "empty") await screen.findByLabelText("Default Guardrail endpoint");
+  await screen.findByText("Dataset");
+  const button = screen.getByRole("button", { name: "Run evaluation" }) as HTMLButtonElement;
+  expect(button.disabled).toBe(false);
+  fireEvent.click(button);
+  await screen.findByRole("table", { name: "Evaluation case results" });
+  expect(starts).toHaveLength(1);
+  expect(starts[0]!.searchParams.has("provider")).toBe(false);
+  expect(starts[0]!.searchParams.has("guardrail_id")).toBe(false);
 });

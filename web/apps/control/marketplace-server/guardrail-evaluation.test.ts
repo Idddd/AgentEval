@@ -53,18 +53,19 @@ describe("independent Guardrail evaluation", () => {
       writeDocument: async (id: string, value: unknown) => { docs.set(id, value); },
       exclusive: async <T>(fn: () => Promise<T>) => fn(),
     };
-    const selected = { ...cfg, name: "Remote suite", version: 7 };
-    const remoteRun = { ...run, snapshot: { target: { version: 7 } } };
+    const selected = { ...cfg, execution_mode: "legacy", version: 1 };
+    const remoteRun = { ...run, execution_mode: "legacy", config_revision: selected.revision, snapshot: { target: { name: "Remote suite", version: 7 } } };
     const upstream = vi.fn<typeof fetch>(async (input, init) => {
       const url = new URL(String(input));
       if (url.pathname.endsWith("/targets")) return Response.json({ total: 2, items: [
-        url.searchParams.get("offset") === "0" ? { id: "first", name: "First" } : { id: cfg.id, name: selected.name, version: 7 },
+        url.searchParams.get("offset") === "0" ? { id: "first", name: "First" } : { id: cfg.id, name: "Remote suite", version: 7 },
       ] });
       if (url.pathname.endsWith("/test-suite/config")) return Response.json(selected);
       if (url.pathname.endsWith("/test-suite/runs") && init?.method === "POST") return Response.json(remoteRun);
       if (url.pathname.endsWith("/runs/eval-a")) return Response.json({ ...remoteRun, status: "COMPLETED" });
-      if (url.pathname.endsWith("/reports/exp-b")) return Response.json({ evaluation_id: "exp-b", status: "COMPLETED", total: 1,
-        overall: { TP: 1, TN: 0, FP: 0, FN: 0, errors: 0 }, results: [{ caseid: "example", status: "PASS" }] });
+      if (url.pathname.endsWith("/reports/exp-b")) return Response.json({ evaluation_id: "exp-b", status: "COMPLETED", total: 30, nextOffset: null,
+        datasets: [{ passed: 12, failed: 2, errors: 1 }, { passed: 9, failed: 5, errors: 1 }],
+        results: [{ caseid: null, sample_id: "sample-29", status: "PASS" }] });
       throw new Error("Unexpected Evaluate request");
     });
     const invoke = async (extra = "", method = "GET", guardrail = "local", version = 1, workspace = "workspace", project = "test") => {
@@ -86,7 +87,9 @@ describe("independent Guardrail evaluation", () => {
     expect(writes).toHaveLength(2);
     expect(writes[0]?.[1]?.headers).toEqual(writes[1]?.[1]?.headers);
     expect((await invoke("&run=eval-a")).run.status).toBe("COMPLETED");
-    expect((await invoke("&run=eval-a&report=true")).report.matched).toBe(1);
+    expect((await invoke("&run=eval-a&report=true&offset=29")).report).toMatchObject({
+      matched: 21, mismatches: 7, errors: 2, rows: [{ id: "sample-29", status: "PASS" }],
+    });
     expect((await invoke()).history).toHaveLength(1);
     for (const [guardrail, version, workspace, project] of [
       ["other", 1, "workspace", "test"], ["local", 2, "workspace", "test"],
@@ -151,4 +154,49 @@ describe("independent Guardrail evaluation", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ setup: { endpoint: "fixture" }, history: [{ id: "eval-a" }] });
   });
+});
+
+it("lists enabled project endpoints and submits the exact selected provider and instance", async () => {
+  const docs = new Map<string, unknown>();
+  const database = { readDocument: async <T>(k: string) => docs.get(k) as T | undefined,
+    writeDocument: async (k: string, v: unknown) => { docs.set(k, v); }, exclusive: <T>(fn: () => Promise<T>) => fn() };
+  let config: typeof cfg | Omit<typeof cfg, "default_endpoint"> = cfg;
+  const starts: unknown[] = [];
+  const fetcher = vi.fn<typeof fetch>(async (path, init) => {
+    if (String(path).endsWith("/config")) return Response.json(config);
+    if (String(path).endsWith("/guardrail-instances")) return Response.json({ providers: ["f5", "nemo guardrail"].map(id => ({
+      id, instances: [{ id: "fixture", name: "Test endpoint", enabled: true }, { id: "hidden", enabled: false }]
+    })) });
+    starts.push(JSON.parse(String(init?.body)));
+    return Response.json({ ...run, guardrail_provider: "nemo guardrail" });
+  });
+  const invoke = async (method: string, extra: string) => {
+    const raw = request("&target=test-suite" + extra, method);
+    const req = new Request(raw.url.replace("/api/guardrail-", "/api/nmgr/guardrail-"), { method, headers: raw.headers });
+    const res = await guardrailEvaluation(req, env, () => ({ workspace: "team", database }), fetcher);
+    await assertOpenApiResponse(req, res);
+    return res;
+  };
+  const { setup } = await (await invoke("GET", "&includeEndpoints=true")).json();
+  expect(setup.endpoints).toEqual([
+    { provider: "f5", id: "fixture", name: "Test endpoint", isDefault: true },
+    { provider: "nemo guardrail", id: "fixture", name: "Test endpoint", isDefault: false },
+  ]);
+  expect((await invoke("POST", "&revision=7:1&provider=nemo+guardrail&guardrail_id=fixture")).status).toBe(202);
+  expect(starts).toEqual([{ config_revision: "7:1", provider: "nemo guardrail", guardrail_id: "fixture" }]);
+  expect((await invoke("POST", "&revision=7:1&guardrail_id=fixture")).status).toBe(422);
+  const { default_endpoint, ...withoutDefault } = cfg;
+  config = withoutDefault;
+  const unset = await (await invoke("GET", "&includeEndpoints=true")).json();
+  expect(unset.setup.endpoints.every((e: { isDefault: boolean }) => !e.isDefault)).toBe(true);
+  expect((await invoke("GET", "")).status).toBe(200);
+  expect((await invoke("POST", "&revision=7:1")).status).toBe(202);
+  expect(starts.at(-1)).toEqual({ config_revision: "7:1" });
+  fetcher.mockImplementationOnce(async () => Response.json(config))
+    .mockImplementationOnce(async () => Response.json({}, { status: 503 }));
+  const unavailable = await (await invoke("GET", "&includeEndpoints=true")).json();
+  expect(unavailable.setup).toMatchObject({ endpoint: null, endpointError: expect.any(String) });
+  expect((await invoke("POST", "&revision=7:1")).status).toBe(202);
+  expect(starts.at(-1)).toEqual({ config_revision: "7:1" });
+  expect((await invoke("POST", "&revision=7:1&provider=nemo+guardrail&guardrail_id=fixture")).status).toBe(202);
 });

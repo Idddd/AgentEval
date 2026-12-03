@@ -49,6 +49,12 @@ const draftFields = fields(forms, {
     "attributes.data": "Data type classification. Preserve an existing value during edits.",
     threshold: "Stored percentage from 0 to 100. The V3 form has no threshold control; preserve on edit.",
 });
+export const modeActionFields = fields("Dashboard Profile mode proposal and review.", {
+  action: "Propose as a User, or approve or reject an existing proposal as another User Admin.",
+  requestId: "UUID for this action. Reuse it when retrying identical input.",
+  mode: "Desired Profile-wide runtime mode.", expectedGeneration: "NeMo generation displayed when proposing.",
+  reason: "Change reason shown to the reviewer.", proposalId: "ID of the selected proposal.",
+});
 export const commandFields = {
   requestId: field("Client-generated UUID for the logical write. Reuse it with the identical payload on retries.", "Mutation request state. Keep it while retrying and create a new one for a new action."),
   expectedRevision: field("Optional on create for compatibility. On other commands, use the top-level workspace revision of the snapshot you reviewed. A change to the target record since that snapshot, or a future revision, returns 409 workspace_revision_changed.", "Create forms can omit this field. Edit and action forms keep the revision associated with the reviewed data. On conflict keep the form, refresh the relevant list or detail, review the latest state and submit using its revision."),
@@ -72,6 +78,7 @@ export const commandFields = {
 };
 const jobFields = {
   ...fields(backend, {
+    evaluationId: "Stable acceptance submission ID. Poll the jobUrl on the evaluate response.",
     actor: "Marketplace actor ID that initiated the job.",
     phase: "Current provider workflow step, for example policy-poll.",
     status: "pending needs advancement, failed needs correction or recovery, uncertain needs reconciliation, and done marks completion.",
@@ -86,7 +93,7 @@ const jobFields = {
     canCorrect: "True if the failed draft can be corrected through an edit or implementation change.",
     canResume: "Computed permission for the current actor to advance or reconcile this job.",
   }),
-  id: field("Identifier of the current job; equals the owning Marketplace resource ID.", "Job detail route and follow-up polling."),
+  id: field("Resource ID for the current job, or stable evaluation ID for a submission-specific status response.", "Job detail route and follow-up polling."),
   resourceId: field("Marketplace resource that owns this job.", "Job → Guardrail or Profile detail link."),
 };
 const observation = fields(backend, {
@@ -330,6 +337,8 @@ export const workflowFields = {
       state: "Authorized workspace content.",
       "state.entities": "Visible Guardrails and Profiles.",
       "state.audit": "Visible configuration history.",
+      evaluationJobs: "Provider acceptance submissions keyed by stable evaluation task ID.",
+      acceptedEvaluation: "Accepted task ID returned by an evaluation submission or replay.",
       jobs: "Current provider tasks keyed by Marketplace resource ID.",
       bindings: "Provider links keyed by resourceId@businessVersion. Provider versions are strings; business revisions are integers.",
     }),
@@ -347,6 +356,22 @@ export const workflowFields = {
   AuditList: listFields,
   JobDetail: { ...context, item: field("Current task for the requested resource.", backend) },
   EvaluationDetail: { ...context, item: field("Selected recorded evaluation run.", "Results → expanded run detail.") },
+  ScanMetrics: fields("Dashboard ten-minute scan summary. Display unavailable values as a dash.", {
+    runtimeConnected: "Complete telemetry coverage of this scope.", traffic: "Incoming and outgoing checkpoints.",
+    passed: "Allowed checkpoints.", blocked: "Blocked checkpoints.", modified: "Modified checkpoints.", errors: "Execution errors and timeouts.",
+  }),
+  ProfileProtectionMode: fields("Dashboard Profile drawer, approval and Runner status.", {
+    profileId: "Marketplace Profile ID.", settings: "Current NeMo control-plane and Runner state.",
+    "settings.guardrailId": "Bound NeMo Guardrail ID.", "settings.mode": "Desired upstream mode.", "settings.appliedMode": "Upstream-reported applied mode.",
+    "settings.generation": "Concurrency generation for the next proposal.", "settings.ready": "Whether NeMo reports this generation ready.",
+    "settings.status": "Overall propagation status.", "settings.applied": "Runners confirming the generation.", "settings.total": "Runners in scope.",
+    "settings.runners": "Individual Runner confirmations.", "settings.runners.runnerId": "NeMo Runner identifier.", "settings.runners.modeApplied": "Runner confirmed this mode.",
+    "settings.runners.status": "Runner propagation state.", "settings.runners.reason": "Runner detail when available.",
+    "settings.updatedAt": "Last upstream change timestamp.", "settings.updatedBy": "Last upstream actor.", "settings.reason": "Reason recorded by NeMo.",
+    proposals: "Operational requests for this binding.", "proposals.id": "ID for review actions.", "proposals.mode": "Requested mode.",
+    "proposals.expectedGeneration": "Generation reviewed by requester.", "proposals.reason": "Reason supplied by requester.", "proposals.status": "Review or submission state.",
+    "proposals.requestedBy": "Requester identity.", "proposals.requestedAt": "Proposal time.", "proposals.reviewedBy": "Reviewer identity.", "proposals.reviewedAt": "Review time.",
+  }),
   DashboardSummary: {
     ...context,
     ...fields("Guardrail Dashboard → Deployed Protection and scan summary.", {
@@ -355,7 +380,11 @@ export const workflowFields = {
       "counts.profiles": "Records with a published Profile revision.",
       "counts.pendingApprovals": "Records waiting for sign-off in the caller's scope.",
       "counts.failedJobs": "Current jobs in failed or uncertain state.",
-      metrics: "Runtime metrics availability. An unavailable count is null.",
+      metrics: "Combined ten-minute measurements.", issues: "Coverage limitations for this request.",
+      profiles: "Measurements keyed by Marketplace Profile ID.", "profiles.metrics": "Metrics for this Profile.",
+      "profiles.critical": "Critical matched or unknown findings.", "profiles.warning": "High-severity matched or unknown findings.",
+      "profiles.policies": "Trace summaries keyed by NeMo Policy ID.", "profiles.policies.scans": "Policy spans.", "profiles.policies.avgMs": "Average span duration in milliseconds.",
+      "profiles.policies.errors": "Policy execution errors.", "profiles.policies.detected": "Matched verdicts.", "profiles.policies.blocked": "Blocked spans on blocked checkpoints.",
       "metrics.runtimeConnected": "False while live scan metrics are unavailable.",
       "metrics.traffic": "Total scan count. Display an unavailable state for null.",
       "metrics.passed": "Passed scan count. Display an unavailable state for null.",

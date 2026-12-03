@@ -8,15 +8,16 @@ import { operatingProfile, operatingModeLabel } from "./profile-operations-state
 import { Sheet, SheetTitle } from "@/components/ui/sheet";
 import { ResizableSheetContent } from "./resizable-sheet";
 
-export function EnforcementList({ profiles, state, role, alertCounts, onModeChange, renderOperations, initialTime = Date.now(), runtimeConnected = true, expandedProfile, onExpandedProfileChange }: {
+export function EnforcementList({ profiles, state, role, alertCounts, publishedCount, onModeChange, renderOperations, initialTime = Date.now(), live = false, expandedProfile, onExpandedProfileChange }: {
   profiles: Entity[];
   state: State;
   role: Role;
-  alertCounts: Map<string, { critical: number; warning: number }>;
+  alertCounts: ReadonlyMap<string, { critical: number | null; warning: number | null }>;
+  publishedCount?: (profile: Entity) => number | undefined;
   onModeChange: (item: Entity, mode: Entity["mode"]) => void;
   renderOperations?: (item: Entity) => ReactNode;
   initialTime?: number;
-  runtimeConnected?: boolean;
+  live?: boolean;
   expandedProfile?: string;
   onExpandedProfileChange?: (id: string) => void;
 }) {
@@ -56,21 +57,24 @@ export function EnforcementList({ profiles, state, role, alertCounts, onModeChan
           <tbody>{rows.slice((page - 1) * 6, page * 6).map((item) => <tr key={item.id}>
             <td><div className="nm-profile-identity"><div>
               <div className="nm-profile-title"><strong>{renderOperations ? <button className="nm-entity-name-link" aria-expanded={expanded === item.id} onClick={() => setExpanded(expanded === item.id ? "" : item.id)}>{item.name}</button> : item.name}</strong>
-                <span className="nm-profile-alert-counts">{(["critical", "warning"] as const).map((level) =>
-                  <span key={level} className={`nm-alert-badge nm-alert-count ${level}`}
-                    aria-label={`${alertCounts.get(item.id)?.[level] ?? 0} ${level.toUpperCase()} alerts for ${item.name}`}
-                    title={`${level.toUpperCase()} alerts: ${alertCounts.get(item.id)?.[level] ?? 0}`}>
-                    {alertCounts.get(item.id)?.[level] ?? 0}
-                  </span>)}</span>
+                <span className="nm-profile-alert-counts">{(["critical", "warning"] as const).map(level => {
+                  const count = alertCounts.get(item.id)?.[level] ?? (!live ? 0 : null);
+                  const label = !live ? `${level.toUpperCase()} alerts` : (level === "critical" ? "Critical severity findings" : "High severity findings");
+                  return <span key={level} className={`nm-alert-badge nm-alert-count ${level}`}
+                    aria-label={`${count ?? "Unavailable"} ${label} for ${item.name}`}
+                    title={`${label}: ${count ?? "Unavailable"}`}>{count ?? "—"}</span>;
+                })}</span>
               </div>
-              {runtimeConnected ? <EntitySummary item={item} state={state} /> : <small>Published Ver.: <strong>{item.deployed}.0</strong> · {item.deployedRefs.length} Guardrails Set · {item.provider ?? "NeMo"}</small>}
+              {!live ? <EntitySummary item={item} state={state} /> : <small>Published Ver.: <strong>{item.deployed}.0</strong> · {(publishedCount ? publishedCount(item) : item.deployedRefs.length) ?? "—"} Guardrails Set · {item.provider ?? "NeMo"}</small>}
             </div></div></td>
-            <td><span className={`nm-badge ${!runtimeConnected ? "" : item.mode === "Pass all" ? "warning" : "good"}`}>{!runtimeConnected ? "Not connected" : renderOperations ? operatingModeLabel(operatingProfile(item, state, initialTime)) : item.mode}</span></td>
+            <td>{live
+              ? item.provider === "F5" ? <span className="nm-muted">Unavailable</span> : <button className="nm-entity-name-link" onClick={() => setExpanded(item.id)} aria-label={`View protection mode for ${item.name}`}>View mode</button>
+              : <span className={`nm-badge ${item.mode === "Pass all" ? "warning" : "good"}`}>{renderOperations ? operatingModeLabel(operatingProfile(item, state, initialTime)) : item.mode}</span>}</td>
             <td>{item.unit}</td>
             <td>{new Date(item.updated).toLocaleString("en-GB", { timeZone: "Asia/Shanghai" })}</td>
             <td>{renderOperations ? <button className="nm-entity-open-link" aria-label={`View operations for ${item.name}`} aria-expanded={expanded === item.id} onClick={() => setExpanded(expanded === item.id ? "" : item.id)}><ArrowRight size={17} aria-hidden="true" /></button> : <div className="nm-select">
               <select aria-label={`Mode for ${item.name}`} value={item.mode}
-                disabled={!runtimeConnected || !["Normal", "Pass all", "Block all"].some((mode) => allowed(item, mode as Entity["mode"], role))}
+                disabled={live || !["Normal", "Pass all", "Block all"].some((mode) => allowed(item, mode as Entity["mode"], role))}
                 onChange={(event) => onModeChange(item, event.target.value as Entity["mode"])}>
                 {(["Normal", "Pass all", "Block all"] as const).map((mode) =>
                   <option key={mode} value={mode} disabled={mode !== item.mode && !allowed(item, mode, role)}>{mode}</option>)}

@@ -172,6 +172,29 @@ it("returns visible draft and deployed Profile references once per Profile", asy
   expect((await (await request("/guardrails/guard-two")).json()).usedByProfiles).toEqual([]);
   expect((await (await request("/profiles/profile-one")).json()).relatedGuardrails.map((g: { id: string }) => g.id)).toEqual(["guard-one"]);
 });
+it("reads telemetry as the caller and only for authorized published NeMo bindings", async () => {
+  const doc = storage.get(docKey());
+  for (const [index, remoteId] of [[2, "remote-iss"], [3, "remote-rmg"]] as const) {
+    const profile = doc.state.entities[index];
+    profile.deployed = 1;
+    doc.bindings[`${profile.id}@1`] = { guardrailId: remoteId, released: true };
+  }
+  const caller = vi.fn<typeof fetch>(async (url, init) => {
+    if (String(url).endsWith("/account/identity")) return fetcher(url, init);
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer user");
+    const target = new URL(String(url));
+    expect(target.pathname).toBe("/api/v1/telemetry/events");
+    expect(target.searchParams.get("guardrailId")).toBe("remote-iss");
+    return Response.json({ items: [], count: 0, nextCursor: null });
+  });
+  const req = new Request("https://marketplace.internal/api/nmgr/v1/dashboard/summary?unit=ISS&detailProfile=profile-one", { headers: { Authorization: "Bearer user" } });
+  const res = await nmgrApi(req, env, caller);
+  await assertOpenApiResponse(req, res);
+  expect(await res.json()).toMatchObject({ counts: { profiles: 1 }, metrics: { runtimeConnected: true, traffic: 0 }, profiles: { "profile-one": { policies: {} } } });
+  expect((await request("/dashboard/summary?detailProfile=hidden-record")).status).toBe(404);
+  expect((await request("/profiles/hidden-record/protection-mode")).status).toBe(404);
+  expect(caller).toHaveBeenCalledTimes(2);
+});
 it("provides scoped workflow queues, audit and explicit unavailable capabilities", async () => {
   const doc = storage.get(docKey());
   doc.state.entities[0].status = "SIGNOFF REQUESTED";
@@ -181,7 +204,7 @@ it("provides scoped workflow queues, audit and explicit unavailable capabilities
   expect(await (await request("/deployments")).json()).toMatchObject({ items: [{ id: "guard-two" }] });
   expect(await (await request("/audit-events")).json()).toMatchObject({ items: [{ id: "a" }], pagination: { total: 1 } });
   expect(await (await request("/dashboard/summary")).json()).toMatchObject({ metrics: { traffic: null, runtimeConnected: false } });
-  expect(await (await request("/capabilities")).json()).toMatchObject({ capabilities: { measure: { available: false }, runtimeControl: { available: false } } });
+  expect(await (await request("/capabilities")).json()).toMatchObject({ capabilities: { measure: { available: false }, runtimeControl: { available: true } } });
 });
 it("creates through the same business command and retains idempotency and old snapshot compatibility", async () => {
   const payload = { requestId: randomUUID(), expectedRevision: 4, draft: { id: "new-control", ...draft } };
@@ -272,12 +295,28 @@ it("queues evaluation with 202 and Location, retrieves jobs, and reports an unce
   e.status = "TEST READY"; e.config = { scannerType: "keyword", direction: "request", content: "secret", versionName: "v1", versionDescription: "" };
   const response = await request("/guardrails/guard-one/evaluations", "POST", { requestId: randomUUID(), expectedRevision: 4, dataset: "Test", cases: [{ input: "secret", expected: "block", phase: "input" }] }, "tech");
   expect(response.status).toBe(202);
-  expect(response.headers.get("Location")).toBe("/api/nmgr/v1/jobs/guard-one");
+  expect(response.headers.get("Location")).toMatch(/^\/api\/nmgr\/v1\/jobs\/guard-one\?evaluation=/);
   const queued = await response.json(); expect(queued).toMatchObject({ jobId: "guard-one", job: { status: "pending" } });
   expect(await (await request("/jobs/guard-one", "GET", undefined, "tech")).json()).toMatchObject({ item: { id: "guard-one", status: "pending" } });
   const result = await request("/jobs/guard-one/advance", "POST", { requestId: randomUUID(), expectedRevision: queued.revision }, "tech");
   expect(result.status).toBe(200);
   expect(await result.json()).toMatchObject({ job: { status: "uncertain" } });
+});
+
+it("accepts concurrent evaluations, shares identical work and tracks distinct submissions independently", async () => {
+  const e = storage.get(docKey()).state.entities[0];
+  e.status = "TEST READY";
+  e.config = { scannerType: "keyword", direction: "request", content: "secret", versionName: "v1", versionDescription: "" };
+  const submit = (input: string) => request("/guardrails/guard-one/evaluations", "POST", {
+    requestId: randomUUID(), expectedRevision: 4, dataset: "Acceptance", cases: [{ input, expected: "block", phase: "input" }]
+  }, "tech");
+  const responses = await Promise.all([submit("secret"), submit("secret"), submit("another secret")]);
+  expect(responses.map(response => response.status)).toEqual([202, 202, 202]);
+  const [first, shared, next] = await Promise.all(responses.map(response => response.json()));
+  expect(shared.jobUrl).toBe(first.jobUrl);
+  expect(next.jobUrl).not.toBe(first.jobUrl);
+  const tracked = await request(next.jobUrl.replace("/api/nmgr/v1", ""), "GET", undefined, "tech");
+  expect(await tracked.json()).toMatchObject({ item: { status: "pending", phase: "running" } });
 });
 
 it("keeps approvals authoritative and requires an independent approver", async () => {

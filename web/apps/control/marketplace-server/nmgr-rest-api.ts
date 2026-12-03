@@ -2,12 +2,16 @@ import { z } from "zod";
 import { StoreError } from "./marketplace-db";
 import { diagnosticResponse } from "./diagnostics";
 import { matchRestRoute, noQuery } from "./nmgr-rest-contract";
+import type { modeCommandSchema } from "./nmgr-dashboard-mode";
 import type { NmgrService } from "./nmgr";
 import { profilesUsingGuardrail, type Entity } from "../src/features/nmgr/model";
 import { addRequestMetadata } from "./nmgr-request-context";
 
 type Snapshot = Awaited<ReturnType<NmgrService["snapshot"]>> & { accessMode?: string };
-type Legacy = (request: Request) => Promise<Response>;
+export type DashboardRequest =
+  | { kind: "summary"; unit?: string; detailProfile?: string }
+  | { kind: "profile-mode"; id: string; command?: z.infer<typeof modeCommandSchema> };
+type Legacy = (request: Request, dashboard?: DashboardRequest) => Promise<Response>;
 class UpstreamResponse { constructor(readonly response: Response) {} }
 const fail = (status: number, message: string): never => { throw new StoreError(status, message); };
 const json = (value: unknown, status = 200, headers = {}) => Response.json(value, { status, headers: { "Cache-Control": "no-store", ...headers } });
@@ -69,6 +73,11 @@ export async function nmgrRestApi(request: Request, invoke: Legacy): Promise<Res
     if (query.from && query.to && Date.parse(query.from) > Date.parse(query.to)) fail(422, "from must be earlier than or equal to to.");
     if (route.mode === "identity") return invoke(request);
     const body = route.body ? route.body.parse(await readBody(request)) as any : undefined;
+    if (route.mode === "dashboard") return invoke(request, { kind: "summary", ...query });
+    if (route.mode === "profile-mode") {
+      addRequestMetadata({ resourceId: id!, ...(body ? { commandId: body.requestId } : {}) });
+      return invoke(request, { kind: "profile-mode", id: id!, command: body });
+    }
     const call = async (path: string, command?: unknown, discover = false) => {
       const headers = new Headers(request.headers);
       headers.delete("content-length"); headers.delete("x-marketplace-import");
@@ -100,10 +109,11 @@ export async function nmgrRestApi(request: Request, invoke: Legacy): Promise<Res
       const saved: Snapshot = await call("commands", command);
       const item = resource(saved, resourceId, route.kind), job = saved.jobs[item.id];
       if (job) addRequestMetadata({ jobStatus: job.status, ...(job.traceId ? { operationReference: job.traceId } : {}) });
-      const pending = !!job && (job.status === "pending" || !!job.inflight);
+      const accepted = route.action === "evaluate" && saved.acceptedEvaluation ? saved.evaluationJobs?.[saved.acceptedEvaluation] : undefined;
+      const pending = accepted ? accepted.status === "pending" : !!job && (job.status === "pending" || !!job.inflight);
       const status = pending ? 202 : route.action === "create" ? 201 : 200;
-      const jobUrl = job ? `/api/nmgr/v1/jobs/${item.id}` : null;
-      return json({ ...details(saved, item), jobId: job ? item.id : null, jobUrl }, status, jobUrl && pending ? { Location: jobUrl } : {});
+      const jobUrl = job || accepted ? `/api/nmgr/v1/jobs/${item.id}${accepted ? `?evaluation=${accepted.id}` : ""}` : null;
+      return json({ ...details(saved, item), ...(accepted ? { job: accepted } : {}), jobId: job || accepted ? item.id : null, jobUrl }, status, jobUrl && pending ? { Location: jobUrl } : {});
     }
     if (route.mode === "observe") { const e = resource(snapshot, id, route.kind); return json(await call(`workspace?resource=${encodeURIComponent(e.id)}`)); }
     if (route.mode === "versions") return json({ ...meta, items: businessVersions(snapshot, resource(snapshot, id, route.kind)) });
@@ -117,6 +127,11 @@ export async function nmgrRestApi(request: Request, invoke: Legacy): Promise<Res
       return json({ ...meta, ...result, jobs: Object.fromEntries(Object.entries(snapshot.jobs).filter(([key]) => ids.has(key))), bindings: Object.fromEntries(Object.entries(snapshot.bindings).filter(([key]) => ids.has(key.split("@")[0]!))) });
     }
     if (route.mode === "jobs" || route.mode === "job") {
+      if (route.mode === "job" && query.evaluation) {
+        const item = snapshot.evaluationJobs?.[query.evaluation];
+        if (!item || item.resourceId !== id) return fail(404, "Evaluation job not found for this resource.");
+        return json({ ...meta, item });
+      }
       const jobs = Object.entries(snapshot.jobs).map(([resourceId, job]) => ({ id: resourceId, resourceId, ...job }));
       if (route.mode === "job") return json({ ...meta, item: jobs.find(job => job.id === id) ?? fail(404, "Job not found.") });
       const filtered = jobs.filter(job => (!query.status || job.status === query.status) && (!query.resourceId || job.resourceId === query.resourceId) && (!query.q || `${job.id} ${job.phase}`.toLowerCase().includes(query.q.toLowerCase())))
@@ -135,11 +150,7 @@ export async function nmgrRestApi(request: Request, invoke: Legacy): Promise<Res
         .sort((a, b) => (compare(a.time, b.time) || compare(a.id, b.id)) * (query.order === "asc" ? 1 : -1));
       return json({ ...meta, ...paginate(rows, query) });
     }
-    if (route.mode === "dashboard") {
-      const published = snapshot.state.entities.filter(e => e.deployed !== null);
-      return json({ ...meta, counts: { guardrails: published.filter(e => e.kind === "Guardrail").length, profiles: published.filter(e => e.kind === "Profile").length, pendingApprovals: snapshot.state.entities.filter(e => e.status === "SIGNOFF REQUESTED").length, failedJobs: Object.values(snapshot.jobs).filter(j => ["failed", "uncertain"].includes(j.status)).length }, metrics: { runtimeConnected: false, traffic: null, passed: null, blocked: null, modified: null } });
-    }
-    return json({ ...meta, capabilities: { configuration: { available: true }, evaluations: { available: true }, approvals: { available: true }, deployments: { available: true }, audit: { available: true, reason: "Configuration workflow only" }, measure: { available: false, reason: "Live scan metrics and scan details are not connected" }, feedback: { available: false, reason: "Live feedback and closure storage are not connected" }, runtimeControl: { available: false, reason: "Bypass, Monitoring and Preventing are not connected" }, runners: { available: false, reason: "Runner monitoring is not connected" } } });
+    return json({ ...meta, capabilities: { configuration: { available: true }, evaluations: { available: true }, approvals: { available: true }, deployments: { available: true }, audit: { available: true, reason: "Configuration workflow only" }, measure: { available: false, reason: "The standalone Measure page is unavailable. Dashboard scan summaries are available." }, feedback: { available: false, reason: "Live feedback and closure storage are not connected" }, runtimeControl: { available: true, reason: "Published, bound NeMo Profiles support reviewed enforce, monitor and bypass changes. Per-policy and F5 controls are unavailable." }, runners: { available: false, reason: "Runner monitoring is not connected" } } });
   } catch (error) {
     if (error instanceof UpstreamResponse) return error.response;
     if (error instanceof z.ZodError) {

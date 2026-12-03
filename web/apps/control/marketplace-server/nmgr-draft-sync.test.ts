@@ -1,5 +1,6 @@
 import { assertOpenApiSchema } from "./test-utils/openapi";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { resumeEvaluations } from "./nmgr-evaluation-worker";
 import { NmgrService, type NmgrDocument, type NmgrActor } from "./nmgr";
 import { StoreError } from "./marketplace-db";
 const user: NmgrActor = { id: "author", name: "Author", role: "User", unit: "ISS" };
@@ -173,4 +174,54 @@ it("allows correcting a definitely rejected draft while blocking evaluation", as
   const fixed = await f.command(tech, { type: "action", id: draft.id, action: "implement", provider: "NeMo", config: { ...config, content: "corrected" } });
   expect(fixed.jobs[draft.id]?.status).toBe("done");
   expect(f.policies.size).toBe(1);
+});
+
+
+it("drains accepted suites in order across Tech accounts and retains each result after a restart", async () => {
+  const f = fixture();
+  await f.command(user, { type: "create", draft });
+  const ready = await f.command(tech, { type: "action", id: draft.id, action: "implement", provider: "NeMo", config });
+  const other = { ...tech, id: "another-tech" };
+  const submit = (input: string) => ({ type: "evaluate", id: draft.id, expectedRevision: ready.revision,
+    dataset: input, cases: [{ input, expected: "block", phase: "input" }] });
+  const first = await f.command(tech, submit("secret"));
+  const shared = await f.command(other, submit("secret"));
+  const second = await f.command(other, submit("second secret"));
+  expect(shared.acceptedEvaluation).toBe(first.acceptedEvaluation);
+  expect(second.acceptedEvaluation).not.toBe(first.acceptedEvaluation);
+  const restarted = new NmgrService(f.db, "test");
+  let started = 0;
+  const remote = { async request(path: string, method?: string, body?: unknown) {
+    const value = await f.remote.request(path, method, body);
+    if (path.endsWith("/test-runs") && method === "POST") ++started;
+    return value.id === "run-1" ? { ...value, id: `run-${started}` } : value;
+  } };
+  vi.useFakeTimers();
+  try {
+    const snapshot = await restarted.snapshot(tech);
+    resumeEvaluations("restart-test", restarted, tech, remote, snapshot);
+    resumeEvaluations("restart-test", restarted, other, remote, await restarted.snapshot(other));
+    for (let step = 0; step < 25; step++) await vi.advanceTimersByTimeAsync(1000);
+  } finally { vi.useRealTimers(); }
+  const final = await restarted.snapshot(tech);
+  expect(started).toBe(2);
+  expect(final.evaluationJobs?.[first.acceptedEvaluation!]).toMatchObject({ status: "done", runId: "run-1" });
+  expect(final.evaluationJobs?.[second.acceptedEvaluation!]).toMatchObject({ status: "done", runId: "run-2" });
+  expect(final.state.entities[0]?.runs.map(run => run.dataset)).toEqual(["second secret", "secret"]);
+});
+
+it("accepts evaluation during draft sync and runs against the confirmed policy revision", async () => {
+  const f = fixture();
+  await f.command(user, { type: "create", draft });
+  await f.command(tech, { type: "action", id: draft.id, action: "implement", provider: "NeMo", config });
+  const doc = (await f.db.readDocument<NmgrDocument>("nmgr:test"))!;
+  // A persisted workspace awaiting the read-back of an already written draft.
+  doc.jobs[draft.id]!.status = "pending";
+  await f.db.writeDocument("nmgr:test", doc);
+  const submit = await f.command(tech, { type: "evaluate", id: draft.id, dataset: "acceptance",
+    cases: [{ input: "secret", expected: "block", phase: "input" }] });
+  expect(submit.jobs[draft.id]?.purpose).toBe("draft-sync");
+  expect(submit.evaluationJobs?.[submit.acceptedEvaluation!]?.phase).toBe("running");
+  const final = await f.finish();
+  expect(final.evaluationJobs?.[submit.acceptedEvaluation!]).toMatchObject({ status: "done", runId: "run-1" });
 });

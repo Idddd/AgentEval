@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { Settings2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ConnectionField } from "./connection-field";
 import { ConnectionValueStatus } from "./connection-value-status";
@@ -53,17 +52,17 @@ const fields: Array<{ key: Field; label: string; hint: string }> = [
   {
     key: "nemoUrl",
     label: "NeMo URL",
-    hint: "Controller API address ending in /api/v1. Enter a Token when changing this address.",
+    hint: "End with /api/v1. Re-enter token if changed.",
   },
   {
     key: "nemoToken",
     label: "NeMo Token",
-    hint: "Business API token, without the Bearer prefix",
+    hint: "Business API token without Bearer.",
   },
   {
     key: "databaseUrl",
     label: "Database URL",
-    hint: "PostgreSQL or MariaDB connection URL including credentials",
+    hint: "PostgreSQL or MariaDB URL with credentials.",
   },
   {
     key: "workspaceId",
@@ -73,27 +72,27 @@ const fields: Array<{ key: Field; label: string; hint: string }> = [
   {
     key: "caPem",
     label: "Trusted CA certificate",
-    hint: "PEM certificate bundle for verified NeMo, F5, Evaluate and database TLS connections.",
+    hint: "PEM bundle for TLS verification.",
   },
   {
     key: "f5Url",
     label: "F5 URL",
-    hint: "Optional HTTPS address ending in /backend/v1. Enter a Token when changing this address.",
+    hint: "HTTPS URL ending in /backend/v1. Re-enter token if changed.",
   },
   {
     key: "f5Token",
     label: "F5 Token",
-    hint: "F5 backend API token, without the Bearer prefix",
+    hint: "API token without Bearer.",
   },
   {
     key: "f5AdminIds",
     label: "F5 project admin IDs",
-    hint: "Comma-separated F5 user IDs, when required by your token for project creation",
+    hint: "Comma-separated IDs if required to create projects.",
   },
   {
     key: "evaluationUrl",
     label: "Evaluate URL",
-    hint: "Enter the service URL or its /api/v1/evaluations address. Token and project, if required, are managed by the deployment.",
+    hint: "Approved service URL or /api/v1/evaluations.",
   },
 ];
 const emptyValues: Record<Field, string> = {
@@ -288,17 +287,26 @@ export function ConnectionSetup({
   const evaluationOverride = status?.values?.evaluationUrl;
   const field = (key: Field) => {
     const definition = fields.find((item) => item.key === key)!;
+    const probe = key in probeFields ? key as Probe : undefined;
+    const result = probe && results[probe];
     return (
       <ConnectionField
         key={key}
         field={key}
         label={definition.label}
-        hint={definition.hint}
+        hint={key === "evaluationUrl" && status?.evaluationPolicy?.manualSetup
+          ? "HTTPS host or API base on port 443."
+          : definition.hint}
         value={values[key]}
         configured={status?.configured?.[key]}
         disabled={disabled}
         loading={loading}
         multiline={key === "caPem"}
+        action={probe && (
+          <Button type="button" variant="outline" size="sm" aria-label={`Test ${definition.label}`} disabled={disabled} onClick={() => void test(probe)}>
+            {testing === probe ? "Testing…" : "Test"}
+          </Button>
+        )}
         onChange={(value) => {
           setValues((current) => ({ ...current, [key]: value }));
           setResults({});
@@ -306,14 +314,9 @@ export function ConnectionSetup({
       >
         <ConnectionValueStatus value={status?.values?.[key]} />
         {key === "databaseUrl" && <ConnectionValueStatus value={status?.values?.databasePassword} />}
-        {key in probeFields && <div className="nm-connection-probe">
-          <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => void test(key as Probe)}>
-            {testing === key ? "Testing…" : `Test ${definition.label}`}
-          </Button>
-          {results[key as Probe] && <pre role={results[key as Probe]!.ok ? "status" : "alert"} className={`nm-connection-result ${results[key as Probe]!.ok ? "is-success" : "is-error"}`}>
-            {results[key as Probe]!.message}
-          </pre>}
-        </div>}
+        {result && <pre role={result.ok ? "status" : "alert"} className={`nm-connection-result ${result.ok ? "is-success" : "is-error"}`}>
+          {result.message}
+        </pre>}
       </ConnectionField>
     );
   };
@@ -322,8 +325,8 @@ export function ConnectionSetup({
     label: string,
     choices: Array<[string, string]>,
   ) => (
-    <label className="nm-connection-option">
-      <span>{label}</span>
+    <details className="nm-connection-option">
+      <summary>{label}</summary>
       <select
         aria-label={label}
         value={options[key]}
@@ -342,7 +345,7 @@ export function ConnectionSetup({
           </option>
         ))}
       </select>
-    </label>
+    </details>
   );
   const tlsChoices: Array<[string, string]> = [
     ["skip", "Skip verification (demo default)"],
@@ -351,21 +354,8 @@ export function ConnectionSetup({
   const caMode = options.caMode || status?.advanced?.caMode;
   const f5Mode = options.f5Mode || status?.advanced?.f5Mode;
   return (
-    <main className="nm-app nm-live-login nm-connection-login">
+    <main aria-label="Connection settings" className="nm-app nm-live-login nm-connection-login">
       <section className="nm-card nm-padding nm-live-panel">
-        <header className="nm-connection-title">
-          <span>
-            <Settings2 size={22} aria-hidden="true" />
-          </span>
-          <div>
-            <h1>Marketplace V3</h1>
-            <p className="nm-muted">Demo integration connection</p>
-          </div>
-        </header>
-        <div className="nm-connection-probe">
-          <Button type="button" variant="outline" size="sm" disabled={loading || working} onClick={() => void refreshStatus()}>Refresh configuration status</Button>
-          <p className="nm-muted">Values received by this server. Tokens are masked; read success does not confirm authentication. Test the connection to verify.</p>
-        </div>
         {error && (
           <p role="alert" className="nm-callout nm-connection-error">
             {error}
@@ -379,14 +369,12 @@ export function ConnectionSetup({
           }}
           autoComplete="off"
         >
-          <fieldset className="nm-connection-group">
-            <legend>NeMo connection</legend>
+          <fieldset className="nm-connection-group" aria-label="NeMo connection">
             {field("nemoUrl")}
             {choice("nemoTls", "NeMo certificate verification", tlsChoices)}
             {field("nemoToken")}
           </fieldset>
-          <fieldset className="nm-connection-group">
-            <legend>F5 connection</legend>
+          <fieldset className="nm-connection-group" aria-label="F5 connection">
             {choice("f5Mode", "F5 integration", [
               ["disabled", "Disabled — NeMo only"],
               ["enabled", "Enabled"],
@@ -397,13 +385,11 @@ export function ConnectionSetup({
               {field("f5Token")}
               {field("f5AdminIds")}
             </> : <>
-              <p className="nm-muted">Enable F5 to configure its URL and API token.</p>
               <ConnectionValueStatus value={status?.values?.f5Url} />
               <ConnectionValueStatus value={status?.values?.f5Token} />
             </>}
           </fieldset>
-          <fieldset className="nm-connection-group">
-            <legend>Independent Evaluate</legend>
+          <fieldset className="nm-connection-group" aria-label="Independent Evaluate">
             {field("evaluationUrl")}
             {choice("evaluationTls", "Evaluate certificate verification", tlsChoices)}
             {status?.manualConfiguration !== false && <>
@@ -412,9 +398,9 @@ export function ConnectionSetup({
                 {status.evaluationPolicy.invalidAlternates ? ` · ${status.evaluationPolicy.invalidAlternates} invalid entries` : ""}
                 {status.evaluationPolicy.tokenPinned ? " · Token restricted to the deployment URL" : ""}
               </p>}
-              <p className="nm-muted">{evaluationOverride?.overridden
-                ? evaluationOverride.effective.status === "invalid" ? "Saved fallback is no longer allowed. Restore the deployment URL or save another approved address." : "Using the saved Evaluate URL."
-                : status?.evaluationPolicy?.manualSetup ? "Enter the HTTPS service hostname or API base on port 443, then test and save." : "Using deployment settings. Enter an approved URL to test and save a manual fallback."}</p>
+              {evaluationOverride?.overridden && evaluationOverride.effective.status === "invalid" && (
+                <p className="nm-connection-value-error">Saved fallback is no longer allowed. Restore the deployment URL or save another approved address.</p>
+              )}
               <div className="nm-actions">
                 <Button type="button" variant="outline" size="sm" disabled={disabled || !values.evaluationUrl.trim()} onClick={() => void updateEvaluation()}>
                   {savingEvaluation === "save" ? "Saving Evaluate…" : status?.evaluationPolicy?.manualSetup ? "Save Evaluate URL" : "Save Evaluate fallback"}
@@ -424,7 +410,7 @@ export function ConnectionSetup({
                 </Button>}
               </div>
             </>}
-            {status?.manualConfiguration !== false && <p className="nm-muted">Shared Demo: anyone who can access this workspace can run evaluations and view its reports. Use a dedicated test project.</p>}
+            {status?.manualConfiguration !== false && <p className="nm-muted">Workspace members can run evaluations and view reports.</p>}
             {status?.manualConfiguration !== false && <details className="nm-evaluation-log">
               <summary>Evaluate activity log{status?.evaluationLogs?.length ? ` · ${status.evaluationLogs.length}` : ""}</summary>
               {!status?.evaluationLogs?.length ? <p className="nm-muted">No events on this server yet.</p> : <ul aria-label="Evaluate activity">
@@ -438,16 +424,12 @@ export function ConnectionSetup({
               </ul>}
             </details>}
           </fieldset>
-          <fieldset className="nm-connection-group">
-            <legend>Database connection</legend>
+          <fieldset className="nm-connection-group" aria-label="Database connection">
             {field("databaseUrl")}
           </fieldset>
           <details className="nm-connection-advanced">
-            <summary>Advanced settings (optional)</summary>
+            <summary>Advanced settings</summary>
             <div className="nm-connection-form">
-              <p className="nm-muted">
-                Configure workspace identity and trusted certificates for your environment.
-              </p>
               {field("workspaceId")}
               {choice("databaseTls", "Database TLS", [
                 ["url", "Use database URL settings"],
@@ -461,9 +443,8 @@ export function ConnectionSetup({
               {status?.manualConfiguration === false && <BrowserOriginsSettings />}
             </div>
           </details>
-          {status?.manualConfiguration === true && <fieldset className="nm-connection-group">
-            <legend>Connection backup</legend>
-            <p className="nm-muted">Export saved manual settings as encrypted JSON. Import validates the backup and replaces saved settings. Use an instance with the same connection key.</p>
+          {status?.manualConfiguration === true && <fieldset className="nm-connection-group" aria-label="Connection backup">
+            <p className="nm-muted">Import replaces saved settings. Use the same encryption key.</p>
             <input ref={backupInput} hidden type="file" accept=".json,application/json" aria-label="Choose connection backup JSON"
               onChange={event => {
                 const file = event.currentTarget.files?.[0];
@@ -480,13 +461,13 @@ export function ConnectionSetup({
             </div>
             {backupNotice && <p role="status">{backupNotice}</p>}
           </fieldset>}
-          <p className="nm-connection-note nm-muted">
-            Saved for all users of this demo instance. Secret and YAML values
-            are not overwritten.{" "}
-            {status?.persistence === "persistent"
-              ? "Persistent storage is enabled."
-              : "To retain saved settings after this Pod is replaced, mount persistent connection storage."}
-          </p>
+          {status?.manualConfiguration === true && (
+            <p className="nm-connection-note nm-muted">
+              {status.persistence === "persistent"
+                ? "Saved settings apply to everyone on this instance."
+                : "Saved settings apply to everyone and may be lost when the Pod is replaced."}
+            </p>
+          )}
           <div className="nm-actions">
             <Button type="submit" disabled={disabled}>
               {busy ? "Checking connection…" : "Save & connect"}
@@ -512,6 +493,7 @@ export function ConnectionSetup({
           </div>
         </form>
         <div className="nm-connection-footer">
+          <Button type="button" variant="ghost" size="sm" aria-label="Refresh configuration status" disabled={loading || working} onClick={() => void refreshStatus()}>Refresh</Button>
           {status?.saved && (
             <Button
               variant="ghost"

@@ -11,7 +11,16 @@ const liveEntity = (id: string, kind: Entity["kind"], patch: Partial<Entity> = {
 });
 function serveWorkspace(entities: Entity[], role: Role = "User", bindings: Record<string, NmgrBinding> = {}) {
   const snapshot = { revision: 1, actor: { id: "u", name: "Configured Author", role, unit: "ISS" }, state: { entities, audit: [] }, jobs: {}, bindings };
-  const fetcher = vi.fn(async (url: string, _init?: RequestInit) => url === "/api/marketplace-config?workspace=v3" ? Response.json({ mode: "live" }) : Response.json(snapshot));
+  const fetcher = vi.fn(async (url: string, _init?: RequestInit) => {
+    if (url === "/api/marketplace-config?workspace=v3") return Response.json({ mode: "live" });
+    if (url.startsWith("/api/nmgr/v1/dashboard/summary")) {
+      const published = entities.filter(e => e.deployed !== null);
+      return Response.json({ counts: { profiles: published.filter(e => e.kind === "Profile").length, guardrails: published.filter(e => e.kind === "Guardrail").length },
+        metrics: { runtimeConnected: false, traffic: null, passed: null, modified: null, blocked: null, errors: null }, profiles: {}, issues: [] });
+    }
+    if (url.endsWith("/protection-mode")) return Response.json({ error: { message: "Runtime offline" } }, { status: 503 });
+    return Response.json(snapshot);
+  });
   vi.stubGlobal("fetch", fetcher);
   return fetcher;
 }
@@ -151,17 +160,16 @@ it.each(["before", "after"])("retains NeMo backend observations when F5 import f
   await waitFor(() => expect(screen.getByText("Backend resource readable")).toBeTruthy());
   expect(screen.queryByText(/Workspace changed during the query/)).toBeNull();
 });
-it("renders the shared dashboard with zero disconnected metrics, real released counts, and working create navigation", async () => {
+it("renders unavailable telemetry, published counts, and working create navigation", async () => {
   serveWorkspace([liveEntity("published-control", "Guardrail"), liveEntity("draft-control", "Guardrail", { deployed: null, status: "DRAFT" }), liveEntity("published-profile", "Profile", { refs: ["published-control"], deployedRefs: ["published-control"] })]);
   render(<NmgrMode />);
   fireEvent.click(await screen.findByRole("button", { name: "Dashboard" }));
   const scans = screen.getByRole("region", { name: "In Last 10 Minutes" });
-  expect(within(scans).getByText("0")).toBeTruthy();
-  expect(within(scans).getByText("Pass: 0")).toBeTruthy();
-  expect(within(scans).getByText("Block: 0")).toBeTruthy();
-  expect(within(scans).getAllByText("0.00 %")).toHaveLength(3);
+  expect(await within(scans).findByText("Pass: —")).toBeTruthy();
+  expect(within(scans).getByText("Block: —")).toBeTruthy();
+  expect(within(scans).queryByText("0.00 %")).toBeNull();
   expect(within(screen.getByRole("region", { name: "Deployed Protection" })).getAllByText("1")).toHaveLength(2);
-  expect(screen.getByText(/Traffic metrics are not connected/)).toBeTruthy();
+  expect(await screen.findByText(/Traffic metrics unavailable/)).toBeTruthy();
   expect(screen.getByRole("table", { name: "Enforce & Prevent" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "New Guardrail" }));
   expect(screen.getByLabelText("Name")).toBeTruthy();
@@ -219,9 +227,8 @@ it("shows published profile configuration without simulating runtime modes or wr
   render(<NmgrMode />);
   fireEvent.click(await screen.findByRole("button", { name: "Dashboard" }));
   fireEvent.click(screen.getByRole("button", { name: "View operations for released-profile" }));
-  expect(screen.getByRole("button", { name: "Bypass" }).hasAttribute("disabled")).toBe(true);
-  expect(screen.getByRole("button", { name: "Monitoring" }).hasAttribute("disabled")).toBe(true);
-  expect(screen.getByRole("button", { name: "Preventing" }).hasAttribute("disabled")).toBe(true);
+  expect(await screen.findByText(/Protection mode unavailable/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Request mode change" })).toBeNull();
   expect(screen.queryByText("Monitoring ·")).toBeNull();
   expect(fetcher.mock.calls.some(([url]) => url === "/api/nmgr/commands")).toBe(false);
 });
@@ -506,4 +513,22 @@ it.each([false, true])("retries an F5-only revision conflict only if NeMo state 
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Workspace changed"));
     expect(attempts).toBe(1);
   } else await waitFor(() => expect(attempts).toBe(2));
+});
+
+it("shows a provider evaluation as running while the preceding operation finishes", async () => {
+  window.history.replaceState(null, "", "/v3/guardrails?role=tech#Guardrail/tests/accepted-control");
+  const fetcher = serveWorkspace([liveEntity("accepted-control", "Guardrail", { status: "TEST READY" })], "IT Admin");
+  const original = fetcher.getMockImplementation()!;
+  fetcher.mockImplementation(async (path, init) => {
+    const response = await original(path, init);
+    if (path !== "/api/nmgr/workspace") return response;
+    const snapshot = await response.json();
+    snapshot.jobs["accepted-control"] = { phase: "sync-policy-read", purpose: "draft-sync", status: "pending", actor: "u" };
+    snapshot.evaluationJobs = { task: { resourceId: "accepted-control", status: "pending", phase: "running" } };
+    return Response.json(snapshot);
+  });
+  render(<NmgrMode />);
+  expect(await screen.findByText("Evaluation running")).toBeTruthy();
+  expect(screen.queryByText(/queued|in queue/i)).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
 });

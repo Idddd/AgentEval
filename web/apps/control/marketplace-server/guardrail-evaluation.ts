@@ -21,21 +21,27 @@ const configSchema = z.object({
 const runSchema = z.object({
   id, experiment_id: id, status: z.enum(["RUNNING", "COMPLETED", "FAILED", "CANCELLED"]),
   phase: z.string().nullish(), completed: count, sample_count: count, created_at: z.string(),
-  execution_mode: z.string(), target_id: id, guardrail_provider: providerId.nullish(),
-  snapshot: z.object({ target: z.object({ version }) }),
+  execution_mode: z.string(), target_id: id, config_revision: revision.nullish(), guardrail_provider: providerId.nullish(), guardrail_instance_id: id.nullish(),
+  snapshot: z.object({ target: z.object({ version, name: z.string().nullish() }) }),
 });
 const reportSchema = z.object({
   evaluation_id: id, status: z.enum(["RUNNING", "COMPLETED", "FAILED", "CANCELLED"]), total: count,
   nextOffset: count.nullish(),
-  overall: z.object({ TP: count, FP: count, TN: count, FN: count, errors: count }),
   results: z.array(z.object({
-    caseid: z.string(), status: z.enum(["PASS", "FAIL", "ERROR"]),
+    caseid: z.string().nullish(), sample_id: z.string().nullish(), id: z.string().nullish(), status: z.enum(["PASS", "FAIL", "ERROR"]),
     guardrail_result: z.object({
       http_status: count.nullish(),
       classifications: z.array(z.object({ expected: z.string().nullish(), predicted: z.string().nullish() })).default([]),
     }).nullish(),
-  })),
-});
+  }).refine(row => !!(row.caseid || row.sample_id || row.id), "A report row must identify its case or sample.")),
+}).and(z.union([
+  z.object({ overall: z.object({ TP: count, FP: count, TN: count, FN: count, errors: count }) })
+    .transform(({ overall }) => ({ matched: overall.TP + overall.TN, mismatches: overall.FP + overall.FN, errors: overall.errors })),
+  z.object({ datasets: z.array(z.object({ passed: count, failed: count, errors: count })) })
+    .transform(({ datasets }) => datasets.reduce((sum, d) => ({
+      matched: sum.matched + d.passed, mismatches: sum.mismatches + d.failed, errors: sum.errors + d.errors,
+    }), { matched: 0, mismatches: 0, errors: 0 })),
+]));
 const historySchema = z.object({ items: z.array(z.object({
   report_id: id, config_id: id, config_version: version, created_at: z.string(),
   guardrail_id: id, provider: providerId, status: z.enum(["RUNNING", "COMPLETED", "FAILED", "CANCELLED"]),
@@ -43,8 +49,12 @@ const historySchema = z.object({ items: z.array(z.object({
 const bindingsSchema = z.record(z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}@[1-9]\d{0,5}$/), id);
 
 type Env = NodeJS.ProcessEnv;
-type Input = { guardrail: string; version: number; target?: string | undefined; run?: string | undefined; report?: string | undefined; offset: number; revision?: string | undefined };
-const query = z.object({ guardrail: id, version, target: id.optional(), run: id.optional(), report: z.literal("true").optional(), offset: z.coerce.number().int().min(0).max(1_000_000).default(0), revision: revision.optional() }).strict();
+const query = z.object({
+  guardrail: id, version, target: id.optional(), run: id.optional(), report: z.literal("true").optional(),
+  offset: z.coerce.number().int().min(0).max(1_000_000).default(0), revision: revision.optional(),
+  includeEndpoints: z.literal("true").optional(), provider: providerId.optional(), guardrail_id: id.optional(),
+}).strict();
+type Input = z.infer<typeof query>;
 export type EvaluationInput = Input;
 export type EvaluationScope = { provider?: string | undefined; demo?: boolean | undefined; workspace: string; database?: NmgrPersistence };
 
@@ -86,6 +96,9 @@ export function evaluationInput(request: Request): Input {
   if (!parsed.success || new Set(search.keys()).size !== search.size)
     return fail(422, "evaluation_request_invalid", "Select a valid guardrail revision and evaluation run.");
   const value = parsed.data;
+  if (value.includeEndpoints && (request.method !== "GET" || !value.target) ||
+      (value.provider || value.guardrail_id) && (request.method !== "POST" || !value.target || !value.provider || !value.guardrail_id))
+    return fail(422, "evaluation_request_invalid", "Select an evaluation configuration and a registered provider and endpoint pair.");
   if (request.method === "POST" ? !value.revision || value.run || value.report || value.offset :
     request.method !== "GET" || value.revision || (value.target && value.run) || (value.report && !value.run) || (value.offset && !value.report))
     return fail(422, "evaluation_request_invalid", "The evaluation request has incompatible fields.");
@@ -114,7 +127,7 @@ export async function probeEvaluation(env: Env, fetcher: typeof fetch) {
 
 function client(env: Env, fetcher: typeof fetch, probing = false) {
   const base = apiBase(env);
-  return async <T>(path: string, schema: z.ZodType<T>, init?: { key: string; configRevision: string }) => {
+  return async <T>(path: string, schema: z.ZodType<T>, init?: { key: string; configRevision: string; endpoint?: { provider: string; guardrail_id: string } }) => {
     let response: Response;
     const requestId = nmgrRequestContext.getStore()?.requestId;
     try {
@@ -127,7 +140,7 @@ function client(env: Env, fetcher: typeof fetch, probing = false) {
           ...(env.MARKETPLACE_EVALUATION_PROJECT_ID ? { "X-Project-ID": env.MARKETPLACE_EVALUATION_PROJECT_ID.trim() } : {}),
           ...(init ? { "Content-Type": "application/json", "Idempotency-Key": init.key } : {}),
         },
-        ...(init ? { body: JSON.stringify({ config_revision: init.configRevision }) } : {}),
+        ...(init ? { body: JSON.stringify({ config_revision: init.configRevision, ...init.endpoint }) } : {}),
       });
     } catch (error) {
       throw new EvaluationError(503, "evaluation_unreachable", error instanceof Error && error.name === "TimeoutError"
@@ -162,6 +175,24 @@ const targetListSchema = z.object({
   total: count,
   items: z.array(z.object({ id, name: z.string().nullish(), version: version.nullish() })),
 });
+const registrySchema = z.object({ providers: z.array(z.object({
+  id: providerId,
+  instances: z.array(z.object({ id, name: z.string().optional(), enabled: z.boolean() })),
+})) });
+async function endpointOptions(get: ReturnType<typeof client>, config: z.infer<typeof configSchema>) {
+  try {
+    const registry = await get("/guardrail-instances", registrySchema);
+    const endpoints = registry.providers.flatMap(provider => provider.instances.filter(instance => instance.enabled).map(instance => ({
+      id: instance.id, name: instance.name || instance.id, provider: provider.id,
+      isDefault: config.default_endpoint?.provider === provider.id && config.default_endpoint.guardrail_id === instance.id,
+    })));
+    return { endpoints };
+  } catch (error) {
+    // The registry only supplies optional overrides; Evaluate resolves an omitted endpoint.
+    if (!(error instanceof EvaluationError)) throw error;
+    return { endpointError: error.message };
+  }
+}
 async function evaluationCatalog(get: ReturnType<typeof client>) {
   const configurations = new Map<string, { id: string; name: string; version?: number }>();
   let offset = 0;
@@ -269,9 +300,9 @@ export async function guardrailEvaluation(
       if (report.evaluation_id !== run.experiment_id) throw new Error("Unexpected report ID");
       return json({ report: {
         status: report.status, total: report.total, offset: input.offset, nextOffset: report.nextOffset,
-        matched: report.overall.TP + report.overall.TN, mismatches: report.overall.FP + report.overall.FN, errors: report.overall.errors,
+        matched: report.matched, mismatches: report.mismatches, errors: report.errors,
         rows: report.results.map(row => ({
-          id: row.caseid.slice(0, 160), status: row.status, httpStatus: row.guardrail_result?.http_status,
+          id: (row.caseid || row.sample_id || row.id)!.slice(0, 160), status: row.status, httpStatus: row.guardrail_result?.http_status,
           labels: (row.guardrail_result?.classifications ?? []).slice(0, 12).map(label => ({ expected: label.expected?.slice(0, 80), observed: label.predicted?.slice(0, 80) })),
         })),
       } });
@@ -279,9 +310,12 @@ export async function guardrailEvaluation(
     const config = await get(targetPath + "/config", configSchema);
     if (config.id !== target || (!records && (config.version !== input.version || config.execution_mode !== "guardrail")))
       return fail(409, "evaluation_revision_mismatch", "Select a published Guardrail evaluation configuration.");
-    if (!records || config.execution_mode === "guardrail") {
+    const override = input.provider && input.guardrail_id ? { provider: input.provider, guardrail_id: input.guardrail_id } : undefined;
+    if (override && (!records || config.execution_mode !== "guardrail"))
+      return fail(422, "evaluation_request_invalid", "Endpoint selection requires a Guardrail-mode configuration.");
+    if (!records) {
       const endpoint = config.default_endpoint;
-      if (!endpoint?.guardrail_id || !endpoint.provider || (!records && !providerMatches(endpoint.provider)))
+      if (!endpoint?.guardrail_id || !endpoint.provider || !providerMatches(endpoint.provider))
         return fail(409, "evaluation_endpoint_missing", "Configure a default Guardrail endpoint for this evaluation configuration.");
     }
     if (config.data_source !== "published" || !config.datasets.length)
@@ -291,17 +325,26 @@ export async function guardrailEvaluation(
       if (!key || !z.string().uuid().safeParse(key).success) return fail(422, "evaluation_request_invalid", "Starting an evaluation requires a valid request ID.");
       if (input.revision !== config.revision) return fail(409, "evaluation_changed", "The evaluation configuration changed. Reload before starting a new run.");
       const idempotencyKey = createHash("sha256").update(JSON.stringify(records ? [scope.workspace, ref, target, config.revision, key] : [scope.workspace, ref, key])).digest("hex");
-      const run = await get(targetPath + "/runs", runSchema, { key: idempotencyKey, configRevision: config.revision });
-      const result = viewRun(run, config.version);
+      const run = await get(targetPath + "/runs", runSchema, { key: idempotencyKey, configRevision: config.revision, ...(override && { endpoint: override }) });
+      // The configuration document and its execution target have independent versions.
+      if (records && run.config_revision && run.config_revision !== config.revision)
+        return fail(409, "evaluation_changed", "Evaluate returned a run for a different configuration revision.");
+      if (override && (run.guardrail_instance_id !== override.guardrail_id || !run.guardrail_provider ||
+          normalizedProvider(run.guardrail_provider) !== normalizedProvider(override.provider)))
+        return fail(409, "evaluation_endpoint_mismatch", "Evaluate returned a run for a different Guardrail endpoint. Check the run before retrying.");
+      const targetVersion = records ? run.snapshot.target.version : config.version;
+      const result = viewRun(run, targetVersion);
       if (!records) return json({ run: result }, 202);
       const entry = { id: result.id, status: result.status, createdAt: result.createdAt, target,
-        targetName: config.name || target, targetVersion: config.version, configRevision: config.revision };
+        targetName: run.snapshot.target.name || config.name || target, targetVersion, configRevision: config.revision };
       await records.remember(entry);
       return json({ run: { ...result, ...entry } }, 202);
     }
     const history = records ? null : await get(`/guardrail-reports?config_id=${encodeURIComponent(target)}&config_version=${input.version}`, historySchema);
     return json({
-      setup: { revision: config.revision, target, demo: !!scope.demo, endpoint: config.default_endpoint?.guardrail_id ?? null,
+      setup: { ...(records && config.execution_mode === "guardrail" && { supportsEndpointSelection: true }),
+        ...(records && input.includeEndpoints && config.execution_mode === "guardrail" ? await endpointOptions(get, config) : {}),
+        revision: config.revision, target, demo: !!scope.demo, endpoint: config.default_endpoint?.guardrail_id ?? null,
         datasets: config.datasets.map(d => ({
           id: d.dataset_id, version: d.dataset_version,
           name: config.benchmarks.find(b => b.dataset_id === d.dataset_id && b.dataset_version === d.dataset_version)?.name ?? d.dataset_id,

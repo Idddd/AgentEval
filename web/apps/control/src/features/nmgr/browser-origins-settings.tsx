@@ -59,7 +59,6 @@ export function BrowserOriginsSettings() {
 
   return <fieldset className="nm-connection-group">
     <legend>Allowed browser origins</legend>
-    <p className="nm-muted">Allow an external frontend to call the Marketplace resource API with a user Bearer token.</p>
     <label className="nm-connection-option">
       <span>Tech user token</span>
       <Input type="password" autoComplete="off" value={token} disabled={busy} onChange={event => {

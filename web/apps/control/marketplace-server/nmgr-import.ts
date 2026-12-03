@@ -9,8 +9,11 @@ const list = z.object({ items: z.array(record), count: z.number().int().nonnegat
 const rules = z.array(z.object({ id, rails: z.array(z.string()).optional(), stages: z.array(z.string()).optional() }).passthrough());
 const policy = z.object({ id, revision: z.number().int().nonnegative(), published_version: z.string().nullable().optional(), definition: z.object({ metadata: z.object({ id, name: z.string(), description: z.string().optional() }).passthrough(), rules }).passthrough() }).passthrough();
 const reference = z.object({ policyId: id, policyVersion: z.string().min(1), enabledRuleIds: z.array(z.string()).optional(), enabledRails: z.array(z.string()).optional() }).passthrough();
+const releasedReferences = z.array(z.object({
+  policy_id: id, policy_version: id, enabled_rule_ids: z.array(z.string()), enabled_rails: z.array(z.string()),
+}));
 const profile = z.object({ id, name: z.string(), description: z.string().optional(), draftRevision: z.number().int().nonnegative(), draftConfig: z.object({ policyBindings: z.array(reference) }).passthrough(), versions: z.array(z.object({ version: id, status: z.string(), releasedAt: z.string().nullable().optional() }).passthrough()) }).passthrough();
-type Discovered = { kind: Entity["kind"]; remoteId: string; name: string; description: string; binding: NmgrBinding; policyBindings: NonNullable<Entity["imported"]>["policyBindings"] };
+type Discovered = { releasedRefs?: z.infer<typeof releasedReferences>; kind: Entity["kind"]; remoteId: string; name: string; description: string; binding: NmgrBinding; policyBindings: NonNullable<Entity["imported"]>["policyBindings"] };
 
 export async function discoverNemo(remote: NmgrRemote): Promise<Discovered[]> {
   const catalogs = await Promise.all([remote.request("/policies"), remote.request("/guardrails")]);
@@ -38,7 +41,8 @@ export async function discoverNemo(remote: NmgrRemote): Promise<Discovered[]> {
         const detail = profile.parse(await remote.request(`/guardrails/${encodeURIComponent(item.id)}`));
         if (detail.id !== item.id) throw new Error("NeMo Guardrail identity mismatch.");
         const released = detail.versions.filter(version => version.status === "ready").sort((a, b) => (b.releasedAt ?? b.version).localeCompare(a.releasedAt ?? a.version))[0];
-        results[position] = { kind: "Profile", remoteId: item.id, name: detail.name, description: detail.description ?? "—", policyBindings: detail.draftConfig.policyBindings.map(ref => ({ policyId: ref.policyId, policyVersion: ref.policyVersion, enabledRuleIds: ref.enabledRuleIds ?? [], enabledRails: ref.enabledRails ?? [] })),
+        const plan = z.object({ policy_bindings: releasedReferences }).safeParse(released?.plan);
+        results[position] = { ...(plan.success ? { releasedRefs: plan.data.policy_bindings } : {}), kind: "Profile", remoteId: item.id, name: detail.name, description: detail.description ?? "—", policyBindings: detail.draftConfig.policyBindings.map(ref => ({ policyId: ref.policyId, policyVersion: ref.policyVersion, enabledRuleIds: ref.enabledRuleIds ?? [], enabledRails: ref.enabledRails ?? [] })),
           binding: { guardrailId: item.id, draftRevision: detail.draftRevision, ...(released ? { version: released.version } : {}), released: !!released } };
       }
     }
@@ -50,12 +54,14 @@ export function mergeNemo(doc: NmgrDocument, actor: NmgrActor, resources: Discov
   const timestamp = new Date().toISOString(), seen = new Set<string>();
   const find = (kind: Entity["kind"], remoteId: string) => doc.state.entities.find(entity => entity.kind === kind && (entity.provider ?? "NeMo") === "NeMo" &&
     (!entity.imported || entity.unit === actor.unit) && Object.entries(doc.bindings).some(([key, binding]) => key.startsWith(`${entity.id}@`) && (kind === "Guardrail" ? binding.policyId : binding.guardrailId) === remoteId));
+  const releasedByProfile = new Map<string, z.infer<typeof releasedReferences>>();
   for (const resource of resources) {
     const existing = find(resource.kind, resource.remoteId);
     // Managed resources keep their workflow and frozen release evidence.
     if (existing && !existing.imported) continue;
     const localId = existing?.id ?? `nemo-${createHash("sha256").update(`${actor.unit}:${resource.kind}:${resource.remoteId}`).digest("hex").slice(0, 24)}`;
     seen.add(localId);
+    if (resource.releasedRefs) releasedByProfile.set(localId, resource.releasedRefs);
     const entity: Entity = { id: localId, kind: resource.kind, name: resource.name, description: resource.description, provider: "NeMo", unit: actor.unit,
       location: "—", custodian: "—", approver: "—", mandatory: false, status: resource.binding.released ? "DEPLOYED" : "DRAFT", version: 1, deployed: resource.binding.released ? 1 : null,
       updated: timestamp, policies: [], refs: [], deployedRefs: [], attributes: { bu: "", agent: "", data: "" }, runs: [], mode: "Normal", threshold: 0,
@@ -73,7 +79,19 @@ export function mergeNemo(doc: NmgrDocument, actor: NmgrActor, resources: Discov
         const target = find("Guardrail", ref.policyId);
         return target && target.unit === actor.unit && target.imported?.available !== false ? [target.id] : [];
       }))];
-      // refs describe the remote draft, not evidence about its released snapshot.
+      const frozen = releasedByProfile.get(entity.id);
+      if (frozen) {
+        const publishedRefs: NonNullable<NmgrBinding["publishedRefs"]> = {};
+        for (const ref of frozen) {
+          const target = find("Guardrail", ref.policy_id);
+          if (target?.unit === actor.unit && (!target.imported || seen.has(target.id))) {
+            publishedRefs[target.id] = { policyId: ref.policy_id, policyVersion: ref.policy_version,
+              enabledRuleIds: ref.enabled_rule_ids, enabledRails: ref.enabled_rails };
+          }
+        }
+        entity.deployedRefs = Object.keys(publishedRefs);
+        if (entity.deployedRefs.length === frozen.length) doc.bindings[`${entity.id}@1`]!.publishedRefs = publishedRefs;
+      }
     }
   }
 }

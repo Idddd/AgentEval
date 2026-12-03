@@ -1,8 +1,9 @@
 import { z } from "zod";
+import { profileModeResponseSchema } from "./nmgr-dashboard-mode";
 import { restBase, restRoutes } from "./nmgr-rest-contract";
 import { responseSchemas } from "./openapi-responses";
 import { field, operationIdHeader, requestIdHeader, withFieldDocs } from "./openapi-field-annotations";
-import { commandFields } from "./openapi-workflow-fields";
+import { commandFields, modeActionFields } from "./openapi-workflow-fields";
 
 const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 const obj = (properties: Record<string, unknown>, required = Object.keys(properties)) => ({ type: "object", properties, required, additionalProperties: false });
@@ -15,6 +16,13 @@ const requiredContext = ["revision", "actor", "sources"];
 const wrap = (properties: Record<string, unknown>) => obj({ ...context, ...properties }, [...requiredContext, ...Object.keys(properties)]);
 const detail = { item: ref("Entity"), job: nullable(ref("Job")), binding: nullable(ref("Binding")), relatedGuardrails: list(ref("Entity")), usedByProfiles: list(ref("ProfileUsage")) };
 const paginated = (item: string, extra = {}) => wrap({ items: list(ref(item)), pagination: ref("Pagination"), ...extra });
+function schema(input: z.ZodType): any {
+  const { $schema, ...value } = z.toJSONSchema(input, { io: "input" });
+  return value;
+}
+const measurement = nullable(integer);
+const scanMetrics = obj({ runtimeConnected: bool, traffic: measurement, passed: measurement, blocked: measurement, modified: measurement, errors: measurement });
+const policyScans = obj({ scans: integer, avgMs: nullable({ type: "number", minimum: 0 }), errors: measurement, detected: measurement, blocked: measurement });
 export const restResponseSchemas = {
   CurrentMarketplaceActor: obj({ actor: ref("Actor"), accessMode: context.accessMode }),
   Pagination: obj({ page: { type: "integer", minimum: 1 }, pageSize: { type: "integer", minimum: 1, maximum: 100 }, total: integer, totalPages: integer }),
@@ -29,13 +37,21 @@ export const restResponseSchemas = {
   JobList: paginated("ResourceJob"), JobDetail: wrap({ item: ref("ResourceJob") }),
   EvaluationList: paginated("ResourceEvaluation"), EvaluationDetail: wrap({ item: ref("ResourceEvaluation") }),
   AuditList: paginated("AuditEntry"),
-  DashboardSummary: wrap({ counts: obj({ guardrails: integer, profiles: integer, pendingApprovals: integer, failedJobs: integer }), metrics: obj({ runtimeConnected: { type: "boolean", const: false }, traffic: { type: "null" }, passed: { type: "null" }, blocked: { type: "null" }, modified: { type: "null" } }) }),
+  ProfileProtectionMode: schema(profileModeResponseSchema),
+  ScanMetrics: scanMetrics,
+  DashboardSummary: wrap({
+    counts: obj({ guardrails: integer, profiles: integer, pendingApprovals: integer, failedJobs: integer }), metrics: ref("ScanMetrics"),
+    profiles: map(obj({ critical: measurement, warning: measurement, metrics: ref("ScanMetrics"), policies: map(policyScans) }, ["critical", "warning", "metrics"])),
+    issues: list(text),
+  }),
   Capability: obj({ available: bool, reason: text }, ["available"]),
   Capabilities: wrap({ capabilities: obj(Object.fromEntries(["configuration", "evaluations", "approvals", "deployments", "audit", "measure", "feedback", "runtimeControl", "runners"].map(name => [name, ref("Capability")])) ) }),
   ImportResult: wrap({ imported: obj({ guardrails: integer, profiles: integer }) }),
 };
-const schema = (input: z.ZodType): any => { const { $schema, ...value } = z.toJSONSchema(input, { io: "input" }); return value; };
+
 const queryFields = {
+  detailProfile: field("Published Marketplace Profile ID within the selected unit.", "Send while the Profile drawer is open to request policy-level trace summaries."),
+  evaluation: field("Stable evaluation submission ID included in the returned jobUrl.", "Poll jobUrl to track this submission even after another evaluation starts."),
   page: field("One-based result page. Defaults to 1.", "List footer. Reset to 1 when the filter or sorting changes."),
   pageSize: field("Maximum rows per page, from 1 to 100. Defaults to 20.", "List footer or integrating UI page size."),
   q: field("Case-insensitive keyword search over fields relevant to this list.", "Search field above Guardrail, Profile, evaluation, job or Trace rows."),
@@ -53,7 +69,7 @@ const queryFields = {
 };
 const jobStatusFilter = field("Exact job lifecycle state: pending, failed, uncertain or done.", "Job list and backend status filters.");
 const common = "Uses the same identity, control-unit scope and NeMo/F5 business service as the compatible workspace/commands APIs. X-Marketplace-Role is demo selection only, not authentication. Ordinary GET requests never import resources. Query parameters are strict: unknown or repeated parameters return 422. X-Request-ID correlates server logs; X-Operation-ID identifies this endpoint.";
-const command = " Supply a UUID requestId. Create accepts an omitted or legacy expectedRevision. For existing records, send the revision of the snapshot reviewed by the caller. Retrying the same logical command must reuse the UUID and identical fields. Resource ID and kind come from the URL. Imported NeMo and F5 resources are read-only. 202 means pending/inflight work; follow Location to GET the current job. GET does not advance work: POST /jobs/{resourceId}/advance performs one step; failed/uncertain jobs require reconcile. No autonomous background worker is introduced. 200/201 may contain a failed/uncertain job after a local save; always inspect job.status/message. Approval, deployment and job IDs currently identify resources and their current workflow, not immutable historical requests. Changes to other records do not invalidate the reviewed snapshot.";
+const command = " Supply a UUID requestId. Create accepts an omitted or legacy expectedRevision. For existing records, send the revision of the snapshot reviewed by the caller. Retrying the same logical command must reuse the UUID and identical fields. Resource ID and kind come from the URL. Imported NeMo and F5 resources are read-only. 202 means pending/inflight work; follow Location to GET the current job. For manually driven workflows, POST /jobs/{resourceId}/advance performs one step; failed/uncertain jobs require reconcile. Accepted provider evaluations advance automatically; other workflows retain explicit advancement. 200/201 may contain a failed/uncertain job after a local save; always inspect job.status/message. Approval, deployment and job IDs currently identify resources and their current workflow, not immutable historical requests. Changes to other records do not invalidate the reviewed snapshot.";
 const draft = { name: "Customer protection", description: "Protect customer information", location: "ALL", mandatory: false, refs: [], attributes: { bu: "ISS", agent: "Customer assistant", data: "Text" }, threshold: 5 };
 function exampleFor(action?: string, kind?: string) {
   const envelope = { requestId: "d594d357-2aeb-446b-a116-2e1d8dca4a7b", ...(action === "create" ? {} : { expectedRevision: 0 }) };
@@ -80,12 +96,16 @@ export function restOpenApi(commonParameters: unknown[], errors: Record<string, 
     const headers = { "X-Request-ID": { ...requestIdHeader, schema: text }, "X-Operation-ID": { ...operationIdHeader, schema: text } };
     const success = (description: string) => ({ description, headers, content: { "application/json": { schema: ref(route.response) } } });
     const operation: Record<string, unknown> = { tags: [route.tag], operationId: route.operationId, summary: route.summary, description: common + (route.mode === "command" ? command : route.mode === "import" ? " Explicit synchronous import; returns after atomic merge. Counts describe available imported resources for this provider in the visible scope, not just newly created rows. F5 reads all Scanner/Project catalog pages and Scanner versions, preserving exact Project references and optional flags; missing values remain absent. Project deploymentStatus is native, not evidence of a published Profile version or runtime protection. Full discovery must succeed before merge. Failure retains the last snapshot. F5 and NeMo discovery use separate endpoints and provider-scoped concurrency; F5 network I/O does not hold the workspace database lock. Provider credentials and raw configuration payloads are not included. No remote resources are created. Routine list reads do not import." : ["job", "jobs"].includes(route.mode) ? " A job ID is the resource ID, representing its current task. Private provider payloads and leases are excluded. Subsequent workflows can replace the current task." : ""), security: [{}, { bearerAuth: [] }], parameters,
-      responses: { "200": success("Completed request; inspect business/job status"), ...(route.action === "create" ? { "201": success("Resource created; inspect draft synchronization status") } : {}), ...(route.mode === "command" ? { "202": { ...success("Pending operation; explicitly advance or reconcile the job"), headers: { ...headers, Location: { ...field("Relative URL of the current resource job.", "Backend status panel. Poll this URL after an accepted write."), schema: text } } } } : {}), ...errors, default: { description: "Structured dependency failure", headers, content: { "application/json": { schema: ref("ErrorResponse") } } } } };
+      responses: { "200": success("Completed request; inspect business/job status"), ...(route.action === "create" ? { "201": success("Resource created; inspect draft synchronization status") } : {}), ...(route.mode === "command" ? { "202": { ...success(route.action === "evaluate" ? "Accepted evaluation; poll Location for its status and result ID." : "Pending operation; explicitly advance or reconcile the job"), headers: { ...headers, Location: { ...field("Relative URL of the current resource job.", "Backend status panel. Poll this URL after an accepted write."), schema: text } } } } : {}), ...errors, default: { description: "Structured dependency failure", headers, content: { "application/json": { schema: ref("ErrorResponse") } } } } };
+    if (route.action === "evaluate") operation.description = common + " Submit acceptance cases with a UUID and the reviewed revision. Concurrent equivalent submissions share one execution; other suites run in order for the same Guardrail. A 202 includes a stable jobUrl. Poll that URL and display Running while job.status is pending, including time waiting for the provider. On done, read item.runId for the recorded result. Failed or uncertain provider operations expose their diagnostic and require recovery.";
+    if (route.mode === "job") operation.description += " With the evaluation query from jobUrl, item tracks that specific submission across later runs. Running covers all accepted, unfinished work; completed items include runId.";
     if (route.body) operation.requestBody = {
       required: true,
       ...(route.mode === "command" ? { description: route.action === "create" ? "Send a fresh UUID requestId and the draft. Omit draft.id for automatic assignment and read item.id from the response. Reuse the same requestId and body on retry. Creating a different resource with an existing ID returns 409." : "Replace the example expectedRevision with the live top-level revision from the relevant GET response, and generate a UUID for the action." } : {}),
-      content: { "application/json": { schema: withFieldDocs(schema(route.body), commandFields), example: route.mode === "import" ? {} : exampleFor(route.action, route.kind) } },
+      content: { "application/json": { schema: withFieldDocs(schema(route.body), route.mode === "profile-mode" ? modeActionFields : commandFields), example: route.mode === "profile-mode" ? { action: "propose", requestId: "b83be5e5-bb56-4825-a4e6-97a6debe0f5f", mode: "monitor", expectedGeneration: 3, reason: "Investigate flagged scans" } : route.mode === "import" ? {} : exampleFor(route.action, route.kind) } },
     };
+    if (route.mode === "dashboard") operation.description += " Counts use the authorized workspace. Metrics count incoming/outgoing checkpoints in the last ten minutes. Null indicates incomplete coverage. Inspect issues and individual profiles for partial results. An empty, fully observed window returns zero.";
+    if (route.mode === "profile-mode") operation.description += " A User proposes against settings.generation and a different User Admin in the same unit approves or rejects its proposalId. Reuse requestId for identical retries. Poll GET for Runner confirmations. Applies to the published NeMo Profile.";
     if (route.operationId === "listGuardrails") operation.description += " Tech (IT Admin) sees resources across control units. User and Approver (User Admin) see their assigned unit. Read /api/nmgr/v1/me for the effective role. Use unit to filter within scope.";
     if (route.mode === "identity") operation.description = "Returns the caller's identity, mapped role and control unit. User Admin is the Control Unit Approver. Strict V3 uses the NeMo business user Bearer token and the server-side account mapping. X-Marketplace-Role selects a workbench only in Demo mode. This read does not load workflow records or grant approval rights.";
     (paths[restBase + route.path] ??= {})[route.method.toLowerCase()] = operation;

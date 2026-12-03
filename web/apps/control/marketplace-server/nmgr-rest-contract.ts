@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { modeCommandSchema } from "./nmgr-dashboard-mode";
 import { caseSchema, draftSchema } from "./nmgr-contract";
 import { unifiedConfigSchema } from "../src/features/business-demo/evaluation";
 
@@ -50,9 +51,11 @@ restRoutes.push(
   { method: "GET", path: "/deployments", operationId: "listDeployments", tag: "Deployments", mode: "deployments", query: entityQuery, response: "ResourceList", summary: "List release candidates and previously deployed resources" },
   { method: "GET", path: "/deployments/{id}", operationId: "getDeployment", tag: "Deployments", mode: "detail", response: "ResourceDetail", summary: "Read current release context using a resource ID" },
   { method: "GET", path: "/jobs", operationId: "listJobs", tag: "Jobs", mode: "jobs", query: jobQuery, response: "JobList", summary: "List current resource jobs; no automatic advancement" },
-  { method: "GET", path: "/jobs/{id}", operationId: "getJob", tag: "Jobs", mode: "job", response: "JobDetail", summary: "Read the current job using its resource ID" },
+  { method: "GET", path: "/jobs/{id}", operationId: "getJob", tag: "Jobs", mode: "job", query: z.object({ evaluation: z.uuid().optional() }).strict(), response: "JobDetail", summary: "Read the current job using its resource ID" },
   { method: "GET", path: "/audit-events", operationId: "listAuditEvents", tag: "Audit", mode: "audit", query: auditQuery, response: "AuditList", summary: "Query configuration workflow history, not runtime scan traces" },
-  { method: "GET", path: "/dashboard/summary", operationId: "getDashboardSummary", tag: "Dashboard", mode: "dashboard", response: "DashboardSummary", summary: "Read published configuration counts; unavailable traffic metrics are null" },
+  { method: "GET", path: "/profiles/{id}/protection-mode", operationId: "getProfileProtectionMode", tag: "Dashboard", mode: "profile-mode", response: "ProfileProtectionMode", summary: "Read NeMo protection mode, Runner confirmations and operational proposals" },
+  { method: "POST", path: "/profiles/{id}/protection-mode", operationId: "reviewProfileProtectionMode", tag: "Dashboard", mode: "profile-mode", body: modeCommandSchema, response: "ProfileProtectionMode", summary: "Propose or review a Profile protection mode change" },
+  { method: "GET", path: "/dashboard/summary", operationId: "getDashboardSummary", tag: "Dashboard", mode: "dashboard", query: z.object({ unit: z.string().min(1).max(100).optional(), detailProfile: z.string().min(1).max(128).optional() }).strict(), response: "DashboardSummary", summary: "Read scoped published counts, recent NeMo scans and Profile findings" },
   { method: "GET", path: "/capabilities", operationId: "getCapabilities", tag: "Capabilities", mode: "capabilities", response: "Capabilities", summary: "Read implemented and unavailable backend capabilities" },
   { method: "POST", path: "/integrations/nemo/imports", operationId: "importNemoResources", tag: "Integrations", mode: "import", body: noQuery, response: "ImportResult", summary: "Discover NeMo resources and atomically import bindings (synchronous)" },
   { method: "POST", path: "/integrations/f5/imports", operationId: "importF5Resources", tag: "Integrations", mode: "import", body: noQuery, response: "ImportResult", summary: "Import F5 Scanners, versions, Projects and exact bindings (synchronous)" },

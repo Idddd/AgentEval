@@ -38,7 +38,9 @@ export const independentEvaluationSchemas = {
   }),
   IndependentEvaluationSetup: withFieldDocs(obj({
     source,
-    setup: obj({ revision, target: id, demo: { type: "boolean" }, endpoint: { anyOf: [id, { type: "null" }] }, datasets: list(obj({ id, name: text, version: count })) }),
+    setup: obj({ revision, target: id, demo: { type: "boolean" }, endpoint: { anyOf: [id, { type: "null" }] },
+      supportsEndpointSelection: { type: "boolean" }, endpoints: list(obj({ provider: text, id, name: text, isDefault: { type: "boolean" } })), endpointError: text,
+      datasets: list(obj({ id, name: text, version: count })) }, ["revision", "target", "demo", "endpoint", "datasets"]),
     history: list(obj(history, historyRequired)),
   }, ["setup", "history"]), {
     ...fields(panel, {
@@ -47,6 +49,13 @@ export const independentEvaluationSchemas = {
       "setup.target": "Selected Evaluate configuration ID. Its version and provider may differ from the Marketplace Guardrail.",
       "setup.demo": "Compatibility flag identifying the separate loopback evaluation flow. V3 returns false.",
       "setup.endpoint": "Configured Guardrail endpoint ID, or null for a configuration without one.",
+      "setup.supportsEndpointSelection": "The UI can load optional endpoint overrides after enabling Run.",
+      "setup.endpoints": "Enabled Guardrail instances in this Evaluate project, when requested for a Guardrail-mode configuration.",
+      "setup.endpoints.id": "Registered instance ID to send as guardrail_id.",
+      "setup.endpoints.provider": "Exact registry provider ID to send together with guardrail_id.",
+      "setup.endpoints.name": "Endpoint dropdown label.",
+      "setup.endpoints.isDefault": "Preselect this endpoint on opening the configuration.",
+      "setup.endpointError": "Optional registry lookup failed. Runs can still be submitted using Evaluate settings.",
       "setup.datasets": "Published datasets displayed under Dataset.",
       "setup.datasets.id": "Stable Evaluate dataset identifier.",
       "setup.datasets.name": "Benchmark display name, falling back to the dataset ID.",
@@ -83,8 +92,8 @@ export const independentEvaluationSchemas = {
     "report.total": "Total case rows in the report.",
     "report.offset": "Zero-based offset for the displayed page.",
     "report.nextOffset": "Next page offset. Null or omission means there is no next page.",
-    "report.matched": "Cases that matched the expected decision.",
-    "report.mismatches": "Cases that produced a different decision.",
+    "report.matched": "Cases matching the expected guardrail decision, or passed cases across datasets for an ordinary evaluation.",
+    "report.mismatches": "Cases with a different guardrail decision, or failed cases across datasets for an ordinary evaluation.",
     "report.errors": "Cases that encountered an execution error.",
     "report.rows": "Case rows for the current page; up to 25.",
     "report.rows.id": "Case identifier for the Case column.",
@@ -132,6 +141,7 @@ export function independentEvaluationOpenApi(commonParameters: object[], errors:
       parameters: [
         ...parameters,
         parameter("target", id, "Selected Evaluate configuration ID. Omit to load the catalog. Mutually exclusive with run.", "Load the selected configuration."),
+        parameter("includeEndpoints", { type: "string", const: "true" }, "Include enabled endpoint options in the selected Guardrail configuration setup. Requires target.", "Default Guardrail endpoint dropdown."),
         parameter("run", id, "Run ID from Recent runs or the submission response.", "Select which run to track or open."),
         parameter("report", { type: "string", const: "true" }, "Include with run to read the report page.", "Switch from progress to case results."),
         parameter("offset", { ...count, maximum: 1_000_000, default: 0 }, "Zero-based report offset. Nonzero offsets require report=true.", "Use report.nextOffset for Next and subtract 25 for Previous."),
@@ -144,6 +154,8 @@ export function independentEvaluationOpenApi(commonParameters: object[], errors:
       parameters: [
         ...parameters,
         parameter("target", id, "Required for a configured Evaluate service. Omit for the no-URL mock flow.", "Send the selected dropdown ID."),
+        parameter("provider", text, "Exact provider ID from setup.endpoints. Omit both endpoint fields to use Evaluate’s configured endpoint resolution.", "Selected endpoint provider."),
+        parameter("guardrail_id", id, "Registered Evaluate instance ID from setup.endpoints. Requires provider and target.", "Selected endpoint for this run."),
         parameter("revision", revision, "Opaque setup.revision returned by GET. A change returns 409.", "Keep this value with the pending submission.", true),
         parameter("Idempotency-Key", { ...text, format: "uuid" }, "Client UUID reused for one logical run submission.", "Run evaluation and Retry submission.", true, "header"),
       ],

@@ -2,10 +2,23 @@ import { Button } from "@/components/ui/button";
 import { Plus } from "lucide-react";
 import type { Scan } from "./monitoring";
 
-export function ProtectionSummary({ scans, profiles, guardrails, onNewGuardrail }: {
-  scans: Scan[];
-  profiles: number;
-  guardrails: number;
+export type ProtectionMetrics = {
+  traffic: number | null;
+  passed: number | null;
+  blocked: number | null;
+  modified: number | null;
+  errors: number | null;
+};
+
+export function percentage(count: number | null | undefined, total: number | null | undefined) {
+  return count == null || total == null ? "—" : `${total ? ((count / total) * 100).toFixed(2) : "0.00"} %`;
+}
+
+export function ProtectionSummary({ scans = [], metrics, profiles, guardrails, onNewGuardrail }: {
+  scans?: Scan[];
+  metrics?: ProtectionMetrics;
+  profiles: number | null;
+  guardrails: number | null;
   onNewGuardrail?: (() => void) | undefined;
 }) {
   const now = Date.now();
@@ -13,33 +26,31 @@ export function ProtectionSummary({ scans, profiles, guardrails, onNewGuardrail 
     const age = now - Date.parse(scan.time);
     return age >= 0 && age <= 10 * 60 * 1000;
   });
+  const total = metrics ? metrics.traffic : recent.length;
+  const results = [
+    ["Pass", metrics ? metrics.passed : recent.filter(scan => scan.result === "Passed").length],
+    ["Block", metrics ? metrics.blocked : recent.filter(scan => scan.result === "Blocked").length],
+    ["Modify", metrics ? metrics.modified : recent.filter(scan => scan.result === "Transferred").length],
+  ] as const;
   return (
     <div className="nm-protection-summary">
       <section className="nm-protection-panel" aria-label="In Last 10 Minutes">
         <h2>In Last 10 Minutes</h2>
         <div className="nm-protection-scan-grid">
-          <div className="nm-protection-total">
-            <span>Total Scans</span>
-            <strong>{recent.length}</strong>
-          </div>
+          <div className="nm-protection-total"><span>Total Scans</span><strong>{total ?? "—"}</strong></div>
           <div className="nm-protection-results">
-            {([["Pass", "Passed"], ["Block", "Blocked"], ["Modify", "Transferred"]] as const).map(([label, result]) => {
-              const count = recent.filter((scan) => scan.result === result).length;
-              return (
-                <div className="nm-protection-result" key={label}>
-                  <span>{label}: {count}</span>
-                  <span>{recent.length ? ((count / recent.length) * 100).toFixed(2) : "0.00"} %</span>
-                </div>
-              );
-            })}
+            {results.map(([label, count]) => <div className="nm-protection-result" key={label}>
+              <span>{label}: {count ?? "—"}</span><span>{percentage(count, total)}</span>
+            </div>)}
+            {metrics && <div className="nm-protection-result"><span>Errors: {metrics.errors ?? "—"}</span><span>{percentage(metrics.errors, total)}</span></div>}
           </div>
         </div>
       </section>
       <section className="nm-protection-panel" aria-label="Deployed Protection">
         <h2>Deployed Protection</h2>
         <dl className="nm-protection-deployed">
-          <div><dt>Profiles</dt><dd>{profiles}</dd></div>
-          <div><dt>Guardrails</dt><dd>{guardrails}</dd></div>
+          <div><dt>Profiles</dt><dd>{profiles ?? "—"}</dd></div>
+          <div><dt>Guardrails</dt><dd>{guardrails ?? "—"}</dd></div>
         </dl>
       </section>
       {onNewGuardrail && (
