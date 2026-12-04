@@ -1,0 +1,39 @@
+# V3 demo connection defaults for v0.2.37.
+# Deploy Marketplace only. Use existing NeMo and PostgreSQL (or MariaDB).
+replicaCount: 1
+fullnameOverride: marketplace-v2
+# The packaged chart selects its matching image. Override image.repository for a verified mirror.
+openshift:
+  enabled: true
+  route:
+    # Enable only when there is no existing Istio/Ingress domain route.
+    enabled: false
+    host: ""
+marketplace:
+  dataMode: live
+  v2Live: true
+  # Fill with the deployed NeMo Controller URL when configuring UAT.
+  guardApiUrl: ""
+  # If Ingress rewrites Host, pin the actual browser-facing Marketplace origin:
+  # publicOrigin: ""
+  # Optional for authenticated strict V3 (demoRoles: false).
+  # List the external frontend's exact origin, including any non-default port.
+  # allowedBrowserOrigins: []
+  # In shared V3 set nemoTls, f5Tls or evaluationTls to verify to require a trusted API certificate.
+  # The chart defaults read both credentials from the existing Secret `tali`:
+  # Token: tali-guard-bootstrap-user-ini (raw business PAT, no Bearer prefix)
+  # Database URL: tali-guard-postgresql-init (complete URL including password)
+  # Only override nemoTokenSecret/nemoTokenKey or databaseSecret/databaseUrlKey
+  # when your Secret uses different names. Never put credentials in values.
+  # Demo role switching is enabled by default; no accounts ConfigMap/SSO needed.
+  # Set databaseTls: true and caConfigMap: your-ca only if your DB needs TLS/CA.
+  # Token-based default V3 needs no guardAuthOrigin, account map or password mode.
+  # TLS/CA, workspace and optional F5 can also be changed on the V3 connection page.
+  # Optional existing PVC: retain shared manual fallbacks after Pod replacement.
+  # connectionStorage:
+  #   existingClaim: marketplace-connection-settings
+  # Optional. Set URL + Secret together to enable F5 in V2; no image rebuild needed.
+  f5ApiUrl: ""
+  f5Secret: ""
+  # Comma-separated F5 user IDs. Required by F5 when creating Projects with global/project tokens.
+  f5ProjectAdminIds: ""

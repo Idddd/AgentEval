@@ -1,9 +1,22 @@
 replicaCount: 1
 
+# Legacy values retained for upgrade compatibility; memory SQLite does not use PVCs.
+persistence:
+  enabled: false
+  existingClaim: ""
+  storageClass: ""
+  size: 1Gi
+
+openshift:
+  enabled: false
+  route:
+    enabled: false
+    host: ""
+
 image:
   repository: ghcr.io/idddd/tali-ui-demo
-  tag: dev
-  pullPolicy: IfNotPresent
+  tag: "" # Defaults to the chart appVersion.
+  pullPolicy: Always
 
 imagePullSecrets: []
 nameOverride: ""
@@ -13,24 +26,81 @@ service:
   type: ClusterIP
   port: 80
 
+marketplace:
+  demoStorage: browser
+  dataMode: mock
+  guardApiUrl: ""
+  # V3 demo API certificate verification (skip or verify).
+  nemoTls: skip
+  evaluationTls: skip
+  f5Tls: skip
+  # NeMo's trusted public origin when guardApiUrl uses an internal service hostname.
+  guardAuthOrigin: ""
+  # Existing Secret containing GUARD_USERNAME and GUARD_PASSWORD.
+  nemoSecret: ""
+  # Default V3 uses a raw NeMo business-user PAT from this existing Secret.
+  # Password-based nemoSecret is a legacy/strict-mode alternative.
+  nemoTokenSecret: tali
+  nemoTokenKey: tali-guard-bootstrap-user-ini
+  policyAuthoringUrl: ""
+  # Browser-facing HTTP(S) origin, without a path. Set when Ingress rewrites Host.
+  publicOrigin: ""
+  # Exact frontend origins allowed to call the resource API in strict V3.
+  # An authenticated Tech can override this list in Connections.
+  allowedBrowserOrigins: []
+  # Optional independent Guardrail evaluation. In shared Demo, every visitor
+  # can evaluate and view reports; use a dedicated UAT project.
+  evaluationUrl: ""
+  # Additional Evaluate base URLs selectable from the shared connection page.
+  # A deployment Token, if set, may only be used with evaluationUrl.
+  evaluationAllowedUrls: []
+  evaluationProjectId: ""
+  evaluationBindings: {}
+  # Existing Secret, if required by the evaluation service.
+  evaluationTokenSecret: ""
+  evaluationTokenKey: MARKETPLACE_EVALUATION_TOKEN
+  crudOnly: false
+  # Existing database Secret; never put credentials here.
+  databaseSecret: tali
+  databaseUrlKey: tali-guard-postgresql-init
+  # Leave empty when the URL already contains the correct application's password.
+  databasePasswordKey: ""
+  databaseTls: false
+  # Legacy setting name retained for real-workspace deployment notes.
+  # UI probes always use /api/health; inspect /api/nmgr/ready separately for V3.
+  v2Live: false
+  # Demo integration keeps role switching and needs no extra account mapping/SSO.
+  # Set false only when explicitly using strict identity mode.
+  demoRoles: true
+  # Optional existing PVC for saved fallback connections across Pod replacement.
+  connectionStorage:
+    existingClaim: ""
+  workspaceId: uat
+  accountsConfigMap: ""
+  caConfigMap: ""
+  # Optional F5 AI Security. Token is server-only and supplied by an existing Secret.
+  f5ApiUrl: ""
+  f5Secret: ""
+  f5ProjectAdminIds: ""
+
+branding:
+  existingConfigMap: ""
+  logoFile: logo.svg
+  faviconFile: favicon.svg
+
 podAnnotations: {}
 podLabels: {}
-
 podSecurityContext:
   runAsNonRoot: true
-  runAsUser: 101
-  runAsGroup: 101
-  fsGroup: 101
-
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
 securityContext:
   allowPrivilegeEscalation: false
   readOnlyRootFilesystem: true
   capabilities:
-    drop:
-      - ALL
-
+    drop: [ALL]
 resources: {}
-
 nodeSelector: {}
 tolerations: []
 affinity: {}

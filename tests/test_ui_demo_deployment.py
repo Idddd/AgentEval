@@ -43,30 +43,12 @@ def render_chart() -> list[dict[str, object]]:
     return [item for item in yaml.safe_load_all(result.stdout) if item]
 
 
-def test_dockerfile_has_static_nginx_runtime() -> None:
-    """Catch backend runtimes or source dependencies entering the UI image."""
+def test_default_docker_build_uses_the_release_runtime() -> None:
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
-
-    assert "AS ui-build" in dockerfile
-    assert "TALI_UI_DEMO=true" in dockerfile
-    assert "FROM nginx" in dockerfile
-    assert "FROM postgres" not in dockerfile
-    assert "requirements.txt" not in dockerfile
+    assert dockerfile == (ROOT / "deploy/Dockerfile.marketplace").read_text(encoding="utf-8")
+    assert "apps/control/.output/server/index.mjs" in dockerfile
     assert "/opt/tali/helm/tali-UI-demo.tgz" in dockerfile
-    assert "apps/control/dist/client/_shell.html" in dockerfile
-    assert "node_modules" not in dockerfile.split(" AS runtime", maxsplit=1)[-1]
-
-
-def test_nginx_supports_health_and_deep_link_fallback() -> None:
-    """Catch a static server that fails Kubernetes probes or refreshed routes."""
-    config = (ROOT / "deploy" / "ui-demo" / "nginx.conf").read_text(
-        encoding="utf-8"
-    )
-
-    assert "listen 8080" in config
-    assert "location = /healthz" in config
-    assert "try_files $uri $uri/ /_shell.html" in config
-    assert "proxy_pass" not in config
+    assert "/api/health" in dockerfile
 
 
 def test_compose_renders_one_stateless_ui_service() -> None:
@@ -104,8 +86,8 @@ def test_chart_renders_only_the_ui_deployment_and_service() -> None:
     assert len(containers) == 1
     container = containers[0]
     assert container["ports"] == [{"containerPort": 8080, "name": "http", "protocol": "TCP"}]
-    assert container["readinessProbe"]["httpGet"]["path"] == "/healthz"
-    assert container["livenessProbe"]["httpGet"]["path"] == "/healthz"
+    assert container["readinessProbe"]["httpGet"]["path"] == "/api/health"
+    assert container["livenessProbe"]["httpGet"]["path"] == "/api/health"
 
 
 def test_workflow_publishes_ui_image_and_same_embedded_chart() -> None:
@@ -118,7 +100,7 @@ def test_workflow_publishes_ui_image_and_same_embedded_chart() -> None:
     jobs = workflow["jobs"]
     serialized = yaml.safe_dump(jobs)
 
-    assert list(jobs) == ["build"]
+    assert set(jobs) == {"build", "release"}
     assert serialized.count("docker/build-push-action") == 1
     assert "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/tali-ui-demo" in serialized
     assert "/opt/tali/helm/tali-UI-demo.tgz" in serialized

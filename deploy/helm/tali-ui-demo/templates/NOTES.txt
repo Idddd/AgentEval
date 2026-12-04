@@ -1,4 +1,34 @@
-The TALI UI Demo is available through service {{ include "tali-ui-demo.fullname" . }}.
+AI Marketplace is available through service {{ include "tali-ui-demo.fullname" . }}.
+Data mode: {{ .Values.marketplace.dataMode }}
 
-This release contains only a static frontend with browser-local Demo fixtures.
-It does not deploy an API, database, Secret, or persistent volume.
+UI startup/readiness/liveness: /api/health (independent of real dependencies).
+Real V3 configuration/database diagnostics: /api/nmgr/ready (may return 503 while Mock stays available).
+Integration Secret/ConfigMap references are optional for UI startup; V3 still rejects missing or invalid settings.
+
+kubectl --namespace {{ .Release.Namespace }} port-forward service/{{ include "tali-ui-demo.fullname" . }} 18082:{{ .Values.service.port }}
+
+{{- if .Values.marketplace.v2Live }}
+Open {{ .Values.marketplace.publicOrigin }}/v3/guardrails
+NeMo credentials are configured on the backend via marketplace.nemoTokenSecret (token) or marketplace.nemoSecret (password).
+{{- if .Values.marketplace.demoRoles }}
+V3 demo: role switching is enabled; no additional account mapping or SSO is required.
+V3 connection settings can be saved from the login/error page and are shared by this demo instance.
+{{- if .Values.marketplace.connectionStorage.existingClaim }}
+Saved fallback settings use existing PVC {{ .Values.marketplace.connectionStorage.existingClaim }}.
+{{- else }}
+Saved fallback settings use emptyDir; attach an existing PVC to retain them after Pod replacement.
+{{- end }}
+{{- else }}
+Strict identity mode: independent Marketplace identity integration is required.
+{{- end }}
+Run the read-only compatibility check:
+kubectl --namespace {{ .Release.Namespace }} exec deployment/{{ include "tali-ui-demo.fullname" . }} -- node /opt/marketplace/check-nemo.mjs
+{{- else }}
+Open http://127.0.0.1:18082/v3/guardrails
+{{- if eq .Values.marketplace.dataMode "mock" }}
+Mock V2: http://127.0.0.1:18082/v2/guardrails
+Demo-only V2 configuration import: http://127.0.0.1:18082/v2/import
+{{- else }}
+Connect with your own Guard personal access token.
+{{- end }}
+{{- end }}

@@ -1,0 +1,152 @@
+.nm-connection-login {
+  max-width: 660px;
+}
+.nm-connection-form {
+  display: grid;
+  gap: 12px;
+}
+.nm-connection-group {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.nm-connection-login .nm-live-panel .nm-connection-group > p {
+  margin: 0;
+  font-size: 12px;
+}
+.nm-connection-login .nm-live-panel {
+  gap: 12px;
+}
+.nm-connection-login .nm-live-panel p.nm-connection-note {
+  margin: 0;
+}
+.nm-connection-field {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.nm-connection-field-label {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+.nm-connection-field-label label {
+  font-size: 13px;
+  font-weight: 500;
+}
+.nm-connection-field-label > span {
+  font-size: 11px;
+}
+.nm-connection-configured {
+  color: #047857;
+}
+.nm-connection-entry {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.nm-connection-input {
+  flex: 1;
+  min-width: 0;
+  position: relative;
+}
+.nm-connection-input input {
+  padding-right: 44px;
+}
+.nm-connection-input button {
+  position: absolute;
+  right: 4px;
+  top: 0;
+  bottom: 0;
+  width: 36px;
+  display: grid;
+  place-items: center;
+  color: var(--muted-foreground);
+  border-radius: var(--radius-control);
+  cursor: pointer;
+}
+.nm-connection-input button:hover {
+  color: var(--foreground);
+}
+.nm-connection-input button:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+.nm-connection-login .nm-live-panel .nm-connection-field > p {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.nm-connection-note {
+  font-size: 12px;
+  line-height: 1.7;
+}
+.nm-connection-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+  font-size: 12px;
+}
+.nm-connection-error {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  max-height: 360px;
+  overflow-y: auto;
+}
+.nm-connection-value-status { display: grid; gap: 2px; min-width: 0; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.nm-connection-value-status p { margin: 0; }
+.nm-connection-value-status .nm-connection-value-error { display: block; }
+.nm-connection-value-error { color: var(--destructive); }
+.nm-connection-result { width: 100%; min-width: 0; margin: 0; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-control); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow-y: auto; font: 12px/1.6 ui-monospace, monospace; }
+.nm-connection-result.is-success { color: #047857; background: color-mix(in srgb, #047857 5%, var(--background)); }
+.nm-connection-result.is-error { color: var(--destructive); background: color-mix(in srgb, var(--destructive) 5%, var(--background)); }
+.nm-evaluation-log summary { cursor: pointer; font-size: 13px; font-weight: 500; }
+.nm-evaluation-log ul { display: grid; gap: 6px; max-height: 260px; overflow: auto; margin: 8px 0 0; padding: 0; list-style: none; }
+.nm-evaluation-log li { display: flex; flex-wrap: wrap; gap: 4px 10px; padding: 7px 0; border-bottom: 1px solid var(--border); font-size: 12px; }
+.nm-evaluation-log li small { flex-basis: 100%; color: var(--muted-foreground); overflow-wrap: anywhere; }
+.nm-connection-advanced {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+.nm-connection-advanced > summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+}
+.nm-connection-advanced[open] > summary {
+  margin-bottom: 10px;
+}
+.nm-connection-option {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+}
+.nm-connection-option select,
+.nm-connection-certificate {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--background);
+  padding: 8px 12px;
+}
+.nm-connection-option > summary {
+  cursor: pointer;
+}
+.nm-connection-certificate {
+  padding-right: 44px;
+  font-family: monospace;
+  font-size: 12px;
+}
+.nm-connection-login .nm-live-panel .nm-connection-advanced p {
+  margin: 0;
+  line-height: 1.5;
+  font-size: 11px;
+}

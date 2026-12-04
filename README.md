@@ -1,188 +1,119 @@
-# AgentEval
+# AI Marketplace
 
-AgentEval is a local workbench for evaluating Agents against versioned test
-cases. Its deployable Demo artifact is the TALI control console running as a
-static, browser-mocked application. The Python code remains available for
-local development and CLI workflows, but is not included in the UI Demo image.
+AI Marketplace manages **Guardrails** and **Profiles**. Current release:
+**v0.2.37**, image `ghcr.io/idddd/tali-ui-demo:0.2.37`.
 
-## Runtime architecture
+V3 shows live NeMo Dashboard metrics and supports reviewed Profile protection mode changes.
 
-| Runtime | Default address | Storage | Purpose |
-| --- | --- | --- | --- |
-| TALI UI Demo container | `http://127.0.0.1:18082` | Browser memory | Three-role Build, Guardrail, Eval, approval, Agent Garden, Instance, and Monitor Demo |
-| AgentEval CLI | local process | `data/workbench.db` | Scripted evaluation and report workflows |
+Version 0.2.29 simplifies the Measure rankings to Name / Hits / Action, refreshes
+mock traffic while the page is visible, adds an Agent kill-request approval flow,
+and separates linked Profile operations with searchable Profile selection.
+Approved requests remove the Agent from the ranking; these are V2 mock operations.
 
-The container runs only unprivileged Nginx and compiled HTML, CSS, JavaScript,
-fonts, and images. It has no Node, Python, PostgreSQL, Prisma, API, source tree,
-or `node_modules`. `admin` / `admin` is validated in the browser. A refresh
-keeps the login session but resets mutable workflow data and the selected role
-to the initial Demo fixtures.
+The current source also exposes the real NeMo/F5 integration backend for a separate
+UI behind the same-origin `/api` gateway. Interactive Swagger is at `/api/docs`,
+OpenAPI at `/api/openapi.json`, and the API inventory at `/api/endpoints`.
+The bundled V3 UI remains available for quick deployment and connection testing;
+V2 remains independent Mock. See [integration API and frontend contract](docs/integration-api.md).
+Version 0.2.28 adds independent resource APIs with legacy compatibility, request tracing and Swagger coverage, fixes V3 navigation, and aligns Guardrail creation drawers across V2/V3. NeMo custom policies use executable JSON with a keyboard-insertable sample. See [resource API guide](docs/resource-api.md).
 
-## Quick start with Docker
+## Current UI
 
-Prerequisite: Docker Desktop.
+Version URLs select the interface: **`/v1/`** keeps the existing two-section
+Profiles / Guardrails UI; **`/v2/`** opens the NMGR Mock role workbenches,
+and **`/v3/`** opens the real integration workspace. The mode banner links
+between Mock V2 and Real V3; `/v2-mock/` remains a compatible Mock alias. V2 configuration import is available
+only at the hidden **`/v2/import`** page. Upload or paste JSON, preview it,
+then confirm; imports add drafts without replacing existing records.
+The existing technical-test JSON dataset upload remains available.
+See [local version URLs and JSON format](docs/local-ui-versions.md).
 
-```powershell
-docker compose up --build
+V2 includes a responsive Profile operating sidebar, NeMo/F5 provider badges,
+mode approval and Bypass controls, and evaluation rows that expand into results.
+Control Unit filters always include ISS, RMG, LCS, Line 1.5, and Line 2.
+
+- **Guardrails**: create requirements, implement and evaluate versions, and review readiness.
+- **Profiles**: select Guardrails and versions, view statistics, and expand each Guardrail to inspect traces and errors.
+- Each Guardrail in a Profile has its own **Monitoring** or **Preventing** mode. Submit the Profile's final mode configuration for approval as a whole. Pending changes do not replace approved modes.
+- Monitoring records detections without blocking. Preventing records detections and actual blocks.
+- Profile **Bypass** requires confirmation and skips all Guardrail checks. In mock mode, this simulates forwarding to the original upstream without creating traces. Exiting Bypass returns all Guardrails to Monitoring.
+- Mock traffic is generated approximately every five seconds while the Profile overview is open and visible, including success, error, detection and, in Preventing mode, block.
+- Local accounts include Admin, IT Admin, Line 1.5 and Line 2.
+
+## Start the published image
+
+Requires Docker. V3 reads the configured backend. V2 Mock stores demo data in browser localStorage.
+
+```sh
+docker pull ghcr.io/idddd/tali-ui-demo:main
+docker run -d --name ai-marketplace -p 18082:8080 \
+  ghcr.io/idddd/tali-ui-demo:main
 ```
 
-Open `http://127.0.0.1:18082` and sign in with `admin` / `admin`. Docker Compose
-starts one stateless UI container; no auxiliary service or volume is required.
+Open the [V3 workspace](http://127.0.0.1:18082/v3/guardrails). Unversioned links on main also open V3.
+V1 Guardrails are at `/v1/policies`; Profiles are at `/v1/guardrails`.
 
-## Published container images
+See [deployment and source export](docs/marketplace-release.md) for Helm,
+JFrog and the embedded project source, or [runtime branding](docs/runtime-branding.md)
+for logo and favicon replacement.
 
-GitHub Actions builds and publishes one UI-only OCI image:
+## Shared database and initial data
 
-- `ghcr.io/idddd/tali-ui-demo`
+V2 Mock defaults to browser localStorage (`MARKETPLACE_DEMO_STORAGE=browser`).
+Different browsers do not share cases. Server-side storage APIs are disabled.
 
-Every pushed build receives an immutable `sha-<12-character-commit>` tag.
-Branches under `codex/**` also receive a normalized branch tag, `main` receives
-`latest`, and release tags such as `v1.2.3` publish both `1.2.3` and `v1.2.3`.
-Pull requests build the image for validation but do not publish it.
-
-The same image contains the release's packaged Helm Chart at:
-
-- `/opt/tali/helm/tali-UI-demo.tgz`
-
-For `main` and SemVer release tags, CI extracts that exact package from the
-published image and pushes it to `oci://ghcr.io/idddd/charts/tali-ui-demo`. This
-ensures the OCI Chart and the Chart embedded in the image cannot diverge.
-
-The Chart file inside the image is inert: Docker and Kubernetes do not install
-it when the container starts. It is included so the image is a self-contained
-Demo delivery bundle. To inspect or hand it to another system, copy it out:
-
-```powershell
-$container = docker create ghcr.io/idddd/tali-ui-demo:latest
-docker cp "${container}:/opt/tali/helm/tali-UI-demo.tgz" .\tali-UI-demo.tgz
-docker rm $container
-```
-
-To run the published image instead of building locally, authenticate Docker if
-the GHCR package is private, then start the image override:
-
-```powershell
-$env:CR_PAT | docker login ghcr.io -u <github-user> --password-stdin
-docker compose -f docker-compose.yml -f docker-compose.images.yml up -d
-```
-
-Set `TALI_UI_DEMO_IMAGE_TAG` to deploy a branch, release, or immutable SHA tag.
-Forks and alternative registries can override `TALI_UI_DEMO_IMAGE` with the
-complete combined image name before running Compose.
-
-## Helm Demo deployment
-
-Install a released OCI Chart with a matching SemVer release:
-
-```powershell
-$version = "0.2.0"
-helm upgrade --install tali-ui-demo `
-  oci://ghcr.io/idddd/charts/tali-ui-demo `
-  --version $version `
-  --namespace tali-ui-demo `
-  --create-namespace
-```
-
-The Chart creates one Deployment and one Service. It creates no API, database,
-Secret, or persistent volume. Replicas may be increased because product state
-lives in each user's browser. For a local cluster, open the Demo with:
-
-```powershell
-kubectl port-forward --namespace tali-ui-demo service/tali-ui-demo 18082:80
-```
-
-During packaging, a disposable Node stage compiles the SPA, a disposable Helm
-stage validates and packages the Chart, and the final stage copies only the
-browser assets and Chart into a small Nginx image. The Node and Helm build tools
-do not enter the final image.
+- Default cases initialize on the first visit in each browser. Refresh retains edits.
+- Other tabs on the same origin pick up changes. Different browsers and domains are independent.
+- Pod restart does not clear browser data; clearing browser site data does.
+- No PVC is required. Use the unlinked `/api/demo-backup` page to export and restore cases. Import validation is stateless and does not store data on the server.
+- Completed trace details are limited to 200 per Profile, 1,000 overall and 24 hours, with an additional size budget. Older details are folded into aggregate statistics. A total state size limit prevents oversized writes.
 
 ## Local development
 
-Prerequisites: Python 3.12+, Node.js 22+, npm, Docker Desktop, and a project
-virtual environment.
+Requires Node.js 22+ and npm.
 
-Install dependencies once:
-
-```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-Set-Location web
+```sh
+cd web
 npm ci
-Set-Location ..
+npm run dev:control -- --host 127.0.0.1 --port 18082
 ```
 
-Start PostgreSQL, the API, and the TALI development server:
+The server defaults to `data/demo.sqlite` relative to its working directory.
+`MARKETPLACE_DEMO_DB_FILE` optionally changes the file location.
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\start-dev.ps1
+Build and run from `web/`:
+
+```sh
+npm run build:control
+npm run start:control
 ```
 
-The script resolves paths from its own location, creates or reuses the local
-`tasklattice-dev-postgres` container, applies database migrations, starts the
-API on port `8000`, and runs TALI on port `18082`.
+## Live Guard connection
 
-## TALI evaluation demo
+Open `/v3/guardrails` for the default live demo. Only a NeMo `/api/v1` URL,
+business API Token and full PostgreSQL/MariaDB URL are needed; all three can
+be entered on that page when deployment configuration is missing or invalid.
+Masked fallback settings are encrypted and shared by the demo instance;
+optional TLS/CA/workspace/F5 controls are on the same page. Role switching is
+enabled without extra SSO/account mapping. Explicit `demoRoles: false` selects
+strict identity mode. Persist the connection directory or attach an existing
+PVC to retain saved configuration across container/Pod replacement.
+See [the current deployment guide](docs/marketplace-release.md). Mock `/v2/`
+continues to work when real configuration or connections fail.
 
-The sidebar exposes the fixture-backed Evaluation demo through the unified
-`Eval` entry at `/individual/evaluation/catalog`, with `Overview` available at
-`/individual/evaluation/overview`. The catalog and its in-app links provide
-access to the supporting Agent, Test Case, Evaluation, and Settings pages.
-Opening a catalog target presents its revision, Dataset, Evaluation, and Result
-in one continuous workspace with a single context-aware primary action. An
-Admin approves all-passing evaluations or rejects evaluations with findings;
-rejected Target revisions are returned to a Developer for changes and rerun.
-
-This Demo uses in-memory stores and deterministic simulation. Edits reset when
-the page reloads, while the browser login remains active. The UI-only build
-constructs the local evaluation store directly and never probes a backend.
-
-## CLI
-
-IDs printed by each command are passed to the next command:
-
-```powershell
-.\.venv\Scripts\python.exe main.py agents list
-.\.venv\Scripts\python.exe main.py agents import-legacy
-.\.venv\Scripts\python.exe main.py datasets publish --dataset-id <dataset-id>
-.\.venv\Scripts\python.exe main.py runs start --agent-revision-id <agent-revision-id> --dataset-revision-id <dataset-revision-id>
-.\.venv\Scripts\python.exe main.py reports create --run-id <run-id>
-.\.venv\Scripts\python.exe main.py reports compare --baseline <report-id> --current <report-id>
-```
-
-`main.py --step ...` remains temporarily for the original demo automation. It
-prints a deprecation message and routes the work through the stable records.
-
-## Optional Langfuse stack
-
-```powershell
-Copy-Item langfuse\.env.example langfuse\.env
-docker compose -f langfuse\docker-compose.yml up -d
-```
-
-Langfuse is available at `http://localhost:3000`. Configure
-`LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, and `LANGFUSE_HOST` in `.env` when
-trace links should open in Langfuse.
+See [Guard API connection](docs/guard-openapi-connection.md) for supported
+operations and optional authoring configuration.
 
 ## Verification
 
-```powershell
-.\.venv\Scripts\python.exe -m pytest -q --basetemp=.pytest_tmp_modular
+From `web/`:
 
-Set-Location web
-npm.cmd run build --workspace "@tasklattice/contracts"
-node node_modules\typescript\bin\tsc -p apps\control\tsconfig.json --noEmit
-npm.cmd test --workspace "@tasklattice/control"
-npm.cmd run build:control
-Set-Location ..
-
-docker compose config
+```sh
+node node_modules/typescript/bin/tsc -p apps/control/tsconfig.json --noEmit
+cd apps/control
+node ../../node_modules/vitest/vitest.mjs run --config vitest.config.ts src/features/business-demo marketplace-server/shared-demo.test.ts marketplace-server/guard-api.test.ts
 ```
 
-## Stopping services
-
-```powershell
-docker compose down
-docker compose -f langfuse\docker-compose.yml down
-```
-
-The UI Demo Compose service has no volume. The optional Langfuse stack manages
-its own data separately.
+The [release workflow](.github/workflows/container-images.yml) checks image
+startup, default database reads and writes, embedded source integrity and
+the Helm chart before completing publication.

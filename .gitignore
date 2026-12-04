@@ -15,6 +15,7 @@ data/
 .pytest_tmp*/
 streamlit.*.log
 .worktrees/
+.artifacts/
 .superpowers/
 .claude
 .agents
@@ -26,3 +27,6 @@ web/apps/*/dist/
 web/apps/*/.output/
 web/apps/*/.tanstack/
 web/.env
+web/apps/control/.env.local
+web/apps/control/.artifacts/
+web/apps/control/.vite-preview/

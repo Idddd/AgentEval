@@ -10,7 +10,11 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as GuardrailsRouteImport } from './routes/guardrails'
+import { Route as ImportRouteImport } from './routes/import'
 import { Route as LoginRouteImport } from './routes/login'
+import { Route as PoliciesRouteImport } from './routes/policies'
+import { Route as TemplatesRouteImport } from './routes/templates'
 import { Route as ProjectIdIndexRouteImport } from './routes/$projectId/index'
 import { Route as ProjectIdBuildsRouteImport } from './routes/$projectId/builds'
 import { Route as ProjectIdCostRouteImport } from './routes/$projectId/cost'
@@ -28,6 +32,7 @@ import { Route as ProjectIdSkillsRouteImport } from './routes/$projectId/skills'
 import { Route as ProjectIdTechnicalValidationRouteImport } from './routes/$projectId/technical-validation'
 import { Route as ProjectIdTracesRouteImport } from './routes/$projectId/traces'
 import { Route as AuthSsoCompleteRouteImport } from './routes/auth/sso-complete'
+import { Route as GuardrailsGuardrailIdRouteImport } from './routes/guardrails_.$guardrailId'
 import { Route as ProjectIdAccessPoliciesIndexRouteImport } from './routes/$projectId/access-policies/index'
 import { Route as ProjectIdAccessPoliciesPolicyIdRouteImport } from './routes/$projectId/access-policies/$policyId'
 import { Route as ProjectIdAgentGardenIndexRouteImport } from './routes/$projectId/agent-garden/index'
@@ -75,9 +80,29 @@ const IndexRoute = IndexRouteImport.update({
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const GuardrailsRoute = GuardrailsRouteImport.update({
+  id: '/guardrails',
+  path: '/guardrails',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ImportRoute = ImportRouteImport.update({
+  id: '/import',
+  path: '/import',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const LoginRoute = LoginRouteImport.update({
   id: '/login',
   path: '/login',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PoliciesRoute = PoliciesRouteImport.update({
+  id: '/policies',
+  path: '/policies',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const TemplatesRoute = TemplatesRouteImport.update({
+  id: '/templates',
+  path: '/templates',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ProjectIdIndexRoute = ProjectIdIndexRouteImport.update({
@@ -165,6 +190,11 @@ const ProjectIdTracesRoute = ProjectIdTracesRouteImport.update({
 const AuthSsoCompleteRoute = AuthSsoCompleteRouteImport.update({
   id: '/auth/sso-complete',
   path: '/auth/sso-complete',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const GuardrailsGuardrailIdRoute = GuardrailsGuardrailIdRouteImport.update({
+  id: '/guardrails_/$guardrailId',
+  path: '/guardrails/$guardrailId',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ProjectIdAccessPoliciesIndexRoute =
@@ -410,7 +440,11 @@ const ProjectIdSettingModelRoutingsRoutingIdRoute =
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/guardrails': typeof GuardrailsRoute
+  '/import': typeof ImportRoute
   '/login': typeof LoginRoute
+  '/policies': typeof PoliciesRoute
+  '/templates': typeof TemplatesRoute
   '/$projectId/builds': typeof ProjectIdBuildsRoute
   '/$projectId/cost': typeof ProjectIdCostRoute
   '/$projectId/create': typeof ProjectIdCreateRoute
@@ -427,6 +461,7 @@ export interface FileRoutesByFullPath {
   '/$projectId/technical-validation': typeof ProjectIdTechnicalValidationRoute
   '/$projectId/traces': typeof ProjectIdTracesRoute
   '/auth/sso-complete': typeof AuthSsoCompleteRoute
+  '/guardrails/$guardrailId': typeof GuardrailsGuardrailIdRoute
   '/$projectId/': typeof ProjectIdIndexRoute
   '/$projectId/access-policies/$policyId': typeof ProjectIdAccessPoliciesPolicyIdRoute
   '/$projectId/agent-garden/$agentId': typeof ProjectIdAgentGardenAgentIdRoute
@@ -472,7 +507,11 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/guardrails': typeof GuardrailsRoute
+  '/import': typeof ImportRoute
   '/login': typeof LoginRoute
+  '/policies': typeof PoliciesRoute
+  '/templates': typeof TemplatesRoute
   '/$projectId/builds': typeof ProjectIdBuildsRoute
   '/$projectId/cost': typeof ProjectIdCostRoute
   '/$projectId/create': typeof ProjectIdCreateRoute
@@ -488,6 +527,7 @@ export interface FileRoutesByTo {
   '/$projectId/technical-validation': typeof ProjectIdTechnicalValidationRoute
   '/$projectId/traces': typeof ProjectIdTracesRoute
   '/auth/sso-complete': typeof AuthSsoCompleteRoute
+  '/guardrails/$guardrailId': typeof GuardrailsGuardrailIdRoute
   '/$projectId': typeof ProjectIdIndexRoute
   '/$projectId/access-policies/$policyId': typeof ProjectIdAccessPoliciesPolicyIdRoute
   '/$projectId/agent-garden/$agentId': typeof ProjectIdAgentGardenAgentIdRoute
@@ -534,7 +574,11 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/guardrails': typeof GuardrailsRoute
+  '/import': typeof ImportRoute
   '/login': typeof LoginRoute
+  '/policies': typeof PoliciesRoute
+  '/templates': typeof TemplatesRoute
   '/$projectId/builds': typeof ProjectIdBuildsRoute
   '/$projectId/cost': typeof ProjectIdCostRoute
   '/$projectId/create': typeof ProjectIdCreateRoute
@@ -551,6 +595,7 @@ export interface FileRoutesById {
   '/$projectId/technical-validation': typeof ProjectIdTechnicalValidationRoute
   '/$projectId/traces': typeof ProjectIdTracesRoute
   '/auth/sso-complete': typeof AuthSsoCompleteRoute
+  '/guardrails_/$guardrailId': typeof GuardrailsGuardrailIdRoute
   '/$projectId/': typeof ProjectIdIndexRoute
   '/$projectId/access-policies/$policyId': typeof ProjectIdAccessPoliciesPolicyIdRoute
   '/$projectId/agent-garden/$agentId': typeof ProjectIdAgentGardenAgentIdRoute
@@ -598,7 +643,11 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/guardrails'
+    | '/import'
     | '/login'
+    | '/policies'
+    | '/templates'
     | '/$projectId/builds'
     | '/$projectId/cost'
     | '/$projectId/create'
@@ -615,6 +664,7 @@ export interface FileRouteTypes {
     | '/$projectId/technical-validation'
     | '/$projectId/traces'
     | '/auth/sso-complete'
+    | '/guardrails/$guardrailId'
     | '/$projectId/'
     | '/$projectId/access-policies/$policyId'
     | '/$projectId/agent-garden/$agentId'
@@ -660,7 +710,11 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/guardrails'
+    | '/import'
     | '/login'
+    | '/policies'
+    | '/templates'
     | '/$projectId/builds'
     | '/$projectId/cost'
     | '/$projectId/create'
@@ -676,6 +730,7 @@ export interface FileRouteTypes {
     | '/$projectId/technical-validation'
     | '/$projectId/traces'
     | '/auth/sso-complete'
+    | '/guardrails/$guardrailId'
     | '/$projectId'
     | '/$projectId/access-policies/$policyId'
     | '/$projectId/agent-garden/$agentId'
@@ -721,7 +776,11 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/'
+    | '/guardrails'
+    | '/import'
     | '/login'
+    | '/policies'
+    | '/templates'
     | '/$projectId/builds'
     | '/$projectId/cost'
     | '/$projectId/create'
@@ -738,6 +797,7 @@ export interface FileRouteTypes {
     | '/$projectId/technical-validation'
     | '/$projectId/traces'
     | '/auth/sso-complete'
+    | '/guardrails_/$guardrailId'
     | '/$projectId/'
     | '/$projectId/access-policies/$policyId'
     | '/$projectId/agent-garden/$agentId'
@@ -784,7 +844,11 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  GuardrailsRoute: typeof GuardrailsRoute
+  ImportRoute: typeof ImportRoute
   LoginRoute: typeof LoginRoute
+  PoliciesRoute: typeof PoliciesRoute
+  TemplatesRoute: typeof TemplatesRoute
   ProjectIdBuildsRoute: typeof ProjectIdBuildsRoute
   ProjectIdCostRoute: typeof ProjectIdCostRoute
   ProjectIdCreateRoute: typeof ProjectIdCreateRoute
@@ -801,6 +865,7 @@ export interface RootRouteChildren {
   ProjectIdTechnicalValidationRoute: typeof ProjectIdTechnicalValidationRoute
   ProjectIdTracesRoute: typeof ProjectIdTracesRoute
   AuthSsoCompleteRoute: typeof AuthSsoCompleteRoute
+  GuardrailsGuardrailIdRoute: typeof GuardrailsGuardrailIdRoute
   ProjectIdIndexRoute: typeof ProjectIdIndexRoute
   ProjectIdAccessPoliciesPolicyIdRoute: typeof ProjectIdAccessPoliciesPolicyIdRoute
   ProjectIdAgentGardenAgentIdRoute: typeof ProjectIdAgentGardenAgentIdRoute
@@ -830,11 +895,39 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/guardrails': {
+      id: '/guardrails'
+      path: '/guardrails'
+      fullPath: '/guardrails'
+      preLoaderRoute: typeof GuardrailsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/import': {
+      id: '/import'
+      path: '/import'
+      fullPath: '/import'
+      preLoaderRoute: typeof ImportRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/login': {
       id: '/login'
       path: '/login'
       fullPath: '/login'
       preLoaderRoute: typeof LoginRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/policies': {
+      id: '/policies'
+      path: '/policies'
+      fullPath: '/policies'
+      preLoaderRoute: typeof PoliciesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/templates': {
+      id: '/templates'
+      path: '/templates'
+      fullPath: '/templates'
+      preLoaderRoute: typeof TemplatesRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/$projectId/': {
@@ -954,6 +1047,13 @@ declare module '@tanstack/react-router' {
       path: '/auth/sso-complete'
       fullPath: '/auth/sso-complete'
       preLoaderRoute: typeof AuthSsoCompleteRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/guardrails_/$guardrailId': {
+      id: '/guardrails_/$guardrailId'
+      path: '/guardrails/$guardrailId'
+      fullPath: '/guardrails/$guardrailId'
+      preLoaderRoute: typeof GuardrailsGuardrailIdRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/$projectId/access-policies/': {
@@ -1320,7 +1420,11 @@ const ProjectIdGovernanceRouteWithChildren =
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  GuardrailsRoute: GuardrailsRoute,
+  ImportRoute: ImportRoute,
   LoginRoute: LoginRoute,
+  PoliciesRoute: PoliciesRoute,
+  TemplatesRoute: TemplatesRoute,
   ProjectIdBuildsRoute: ProjectIdBuildsRoute,
   ProjectIdCostRoute: ProjectIdCostRoute,
   ProjectIdCreateRoute: ProjectIdCreateRoute,
@@ -1337,6 +1441,7 @@ const rootRouteChildren: RootRouteChildren = {
   ProjectIdTechnicalValidationRoute: ProjectIdTechnicalValidationRoute,
   ProjectIdTracesRoute: ProjectIdTracesRoute,
   AuthSsoCompleteRoute: AuthSsoCompleteRoute,
+  GuardrailsGuardrailIdRoute: GuardrailsGuardrailIdRoute,
   ProjectIdIndexRoute: ProjectIdIndexRoute,
   ProjectIdAccessPoliciesPolicyIdRoute: ProjectIdAccessPoliciesPolicyIdRoute,
   ProjectIdAgentGardenAgentIdRoute: ProjectIdAgentGardenAgentIdRoute,
