@@ -21,6 +21,13 @@ const evaluationLookup: LookupFunction = (hostname, options, callback) => {
   });
 };
 
+// Accepted evaluations advance through a background worker after the HTTP
+// response has been sent, so a per-request teardown would destroy sockets the
+// worker still needs ("The client is destroyed"). Keep the agents alive for a
+// bounded idle window instead, and rebuild them transparently if they were
+// already released.
+const IDLE_TEARDOWN_MS = 5 * 60_000;
+
 function apiBase(value: string | undefined, normalize = (url: string) => new URL(url).href) {
   if (!value) return undefined;
   try { return normalize(value).replace(/\/+$/, ""); }
@@ -40,21 +47,48 @@ export function connectionTransport(env: NodeJS.ProcessEnv, fetcher: typeof fetc
     rejectUnauthorized: true,
     ...(env.MARKETPLACE_CONNECTION_CA_PEM ? { ca: [...rootCertificates, env.MARKETPLACE_CONNECTION_CA_PEM] } : {}),
   };
-  const agent = env.MARKETPLACE_CONNECTION_CA_MODE ? new Agent({ connect: verified }) : undefined;
-  const insecure = skipNemo || skipF5 || skipEvaluate ? new Agent({ connect: { rejectUnauthorized: false } }) : undefined;
-  const manualAgent = manual ? new Agent({ connect: { ...verified, rejectUnauthorized: !skipEvaluate, lookup: evaluationLookup } }) : undefined;
   const bases = [
-    { base: apiBase(env.MARKETPLACE_EVALUATION_URL, evaluationApiBase), skip: skipEvaluate, manualAgent },
-    { base: apiBase(env.F5_API_URL), skip: skipF5 },
-    { base: apiBase(env.GUARD_API_URL), skip: skipNemo },
+    { base: apiBase(env.MARKETPLACE_EVALUATION_URL, evaluationApiBase), skip: skipEvaluate, manual: manual },
+    { base: apiBase(env.F5_API_URL), skip: skipF5, manual: false },
+    { base: apiBase(env.GUARD_API_URL), skip: skipNemo, manual: false },
   ];
+
+  let current: { agent?: Agent; insecure?: Agent; manualAgent?: Agent } | undefined;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const build = () => {
+    current = {
+      ...(env.MARKETPLACE_CONNECTION_CA_MODE ? { agent: new Agent({ connect: verified }) } : {}),
+      ...(skipNemo || skipF5 || skipEvaluate ? { insecure: new Agent({ connect: { rejectUnauthorized: false } }) } : {}),
+      ...(manual ? { manualAgent: new Agent({ connect: { ...verified, rejectUnauthorized: !skipEvaluate, lookup: evaluationLookup } }) } : {}),
+    };
+  };
+  const release = async () => {
+    const closing = current;
+    current = undefined;
+    await Promise.all([closing?.agent?.destroy(), closing?.insecure?.destroy(), closing?.manualAgent?.destroy()]);
+  };
+  const scheduleTeardown = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => { idleTimer = undefined; void release(); }, IDLE_TEARDOWN_MS);
+    idleTimer.unref?.();
+  };
+
+  build();
+  scheduleTeardown();
+
   const trustedFetch: typeof fetch = (input, init) => {
+    if (!current) build();
+    scheduleTeardown();
     const url = new URL(input instanceof Request ? input.url : String(input));
     const path = url.origin + url.pathname;
     const provider = bases.find(({ base }) => base && (path === base || path.startsWith(base + "/")));
-    const dispatcher = provider?.manualAgent ?? (provider?.skip ? insecure : agent);
+    const dispatcher = provider?.manual ? current!.manualAgent : provider?.skip ? current!.insecure : current!.agent;
     if (!dispatcher) return fetcher(input, init);
-    return fetcher(input, { ...init, ...(provider?.skip || provider?.manualAgent ? { redirect: "manual" } : {}), dispatcher } as RequestInit);
+    return fetcher(input, { ...init, ...(provider?.skip || provider?.manual ? { redirect: "manual" } : {}), dispatcher } as RequestInit);
   };
-  return { fetcher: trustedFetch, close: async () => { await Promise.all([agent?.destroy(), insecure?.destroy(), manualAgent?.destroy()]); } };
+
+  // Request handlers release their transport, but the release is deferred so
+  // accepted background work keeps a usable client.
+  return { fetcher: trustedFetch, close: async () => { scheduleTeardown(); } };
 }
