@@ -300,28 +300,26 @@ function LiveWorkspace({ demoRoles = false, role, independentEvaluation = false,
   const implementationError = implementationSource === "NeMo" && config.scannerType === "custom" ? nemoPolicyError(config.content) : null;
   const action = (name: string) => item && execute({ type: "action", id: item.id, action: name, ...(name === "implement" ? { config, provider: implementationSource } : {}), ...(name === "reject" ? { reason } : {}) });
   const pageTitle = form ? `${form === "create" ? "New" : form === "revise" ? "Revise" : "Edit"} ${kind}${kind === "Guardrail" && form === "create" ? " Request" : ""}` : view === "dashboard" || view === "operations" ? "Guardrail Dashboard" : view === "audit" || view === "logs" ? "Trace" : view === "tests" ? `${kind} Evaluation` : view === "signoff" ? `${kind} Sign-Off` : view === "deploy" ? `${kind} Deployment` : kind === "Profile" ? "Configure Profiles" : actor.role === "IT Admin" ? "Guardrail Requests" : "Configure Guardrails";
+  // Sign-off only exists while this revision can still be submitted. Once it
+  // is requested, signed off or deployed the revision is finished, so the
+  // button disappears instead of staying greyed out forever.
+  const signoffInPlay = !!item && !item.imported && ["DRAFT", "TEST READY", "TEST FAILED", "TEST PASSED"].includes(item.status);
   const signoffReachable = item ? (item.kind === "Guardrail" ? item.status === "TEST PASSED" : item.status === "DRAFT") : false;
-  const canRequestSignoff = !!item && !item.imported && actor.role === "User" && !pending && signoffReachable;
-  const signoffReason = !item || item.imported ? "" : actor.role !== "User"
-    ? "Only the Control Unit User can request sign-off."
-    : pending ? "Wait for the running backend operation to finish."
-    : item.status === "SIGNOFF REQUESTED" ? "This revision already awaits sign-off."
-    : item.status === "SIGNED OFF" ? "This revision is already signed off."
-    : item.status === "DEPLOYED" ? "Create a new revision before requesting sign-off."
-    : item.kind === "Profile" ? "A Profile can request sign-off once its draft is saved."
-    : item.runs.length ? "Sign-off needs a passing evaluation for the current revision."
-    : "Run an evaluation before requesting sign-off.";
+  const canRequestSignoff = signoffInPlay && actor.role === "User" && !pending && signoffReachable;
+  const signoffReason = !signoffInPlay || canRequestSignoff ? "" : pending
+    ? "Wait for the current operation to finish."
+    : !signoffReachable ? "Needs a passing evaluation"
+    : "Only the Control Unit User can submit sign-off";
   // The action bar sits right under the workflow stepper so the next step is
-  // visible without scrolling. Sign-off stays rendered but disabled whenever
-  // the current role or status cannot submit it, with the reason beside it.
+  // visible without scrolling.
   const itemActions = item && !item.imported ? <div className="flex flex-wrap items-center gap-2 mt-4">
     {actor.role === "User" && (!pending || canCorrect) && ["DRAFT", "TEST READY", "TEST FAILED", "TEST PASSED"].includes(item.status) && <Button variant="outline" disabled={busy} onClick={() => setForm("edit")}>Edit requirements</Button>}
     {actor.role === "User" && !pending && item.status === "DEPLOYED" && <Button disabled={busy} onClick={() => setForm("revise")}>Create revision</Button>}
-    <Button variant={canRequestSignoff ? "default" : "outline"} disabled={busy || !canRequestSignoff} title={canRequestSignoff ? undefined : signoffReason} aria-disabled={!canRequestSignoff} onClick={() => { if (canRequestSignoff) void action("request"); }}>Request sign-off</Button>
+    {signoffInPlay && <Button variant={canRequestSignoff ? "default" : "outline"} disabled={busy || !canRequestSignoff} title={canRequestSignoff ? undefined : signoffReason} aria-disabled={!canRequestSignoff} onClick={() => { if (canRequestSignoff) void action("request"); }}>Request sign-off</Button>}
     {actor.role === "User" && !pending && ["TEST READY", "TEST FAILED", "TEST PASSED", "SIGNOFF REQUESTED", "SIGNED OFF"].includes(item.status) && <Button variant="outline" disabled={busy} onClick={() => void action("withdraw")}>Withdraw</Button>}
     {actor.role === "User Admin" && item.status === "SIGNOFF REQUESTED" && <Button disabled={busy} onClick={() => void action("approve")}>Approve revision</Button>}
     {actor.role === "IT Admin" && !pending && item.status === "SIGNED OFF" && <Button disabled={busy} onClick={() => void action("deploy")}>Release to {item.provider ?? "NeMo"}</Button>}
-    {!canRequestSignoff && signoffReason && <span className="nm-muted">{signoffReason}</span>}
+    {signoffInPlay && !canRequestSignoff && signoffReason && <span className="nm-muted">{signoffReason}</span>}
   </div> : null;
   return <NmgrShell kind={kind} view={view} owner={actor.role} identity={actor.name} controlUnit={actor.unit} busy={busy} allowRoleSwitch={demoRoles} sharedEvaluation={demoRoles && independentEvaluation} onOwner={value => onRole?.(value as Role)} onNavigate={navigate}
     title={pageTitle} description={error ? "Marketplace V3 · Connection or action requires attention" : `Marketplace V3${snapshot.accessMode === "local" ? " · Local test identity" : snapshot.accessMode === "demo" ? " · Demo role switching" : ""} · Sources: ${(snapshot.sources ?? ["NeMo"]).join(" / ")}`} actions={<div className="nm-actions">{onConfigure && <Button variant="outline" disabled={busy} onClick={onConfigure}>Connections</Button>}<Button variant="outline" disabled={busy} onClick={() => void refreshBackend()}>{querying ? "Querying backends…" : "Refresh backend status"}</Button></div>}>
