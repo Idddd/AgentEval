@@ -29,3 +29,6 @@ web/.env
 web/apps/control/.env.local
 web/apps/control/.artifacts/
 web/apps/control/.vite-preview/
+
+# Local Guard connection helper and secrets
+local-setup/guard-token.txt
