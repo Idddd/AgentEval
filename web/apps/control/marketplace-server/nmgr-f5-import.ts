@@ -105,7 +105,7 @@ export function mergeF5(doc: NmgrDocument, actor: NmgrActor, sourceId: string, r
     seen.add(localId);
     const released = resource.kind === "Guardrail" && !!resource.binding.released;
     const entity: Entity = { id: localId, kind: resource.kind, name: resource.name, description: resource.description, provider: "F5", sourceInstanceId: sourceId, unit: actor.unit,
-      location: "—", custodian: "—", approver: "—", mandatory: false, status: released ? "DEPLOYED" : "DRAFT", version: 1, deployed: released ? 1 : null,
+      location: "ALL", custodian: "—", approver: "—", mandatory: false, status: released ? "DEPLOYED" : "DRAFT", version: 1, deployed: released ? 1 : null,
       updated: timestamp, policies: [], refs: [], deployedRefs: [], attributes: { bu: "", agent: "", data: "" }, runs: [], mode: "Normal", threshold: 0,
       imported: { remoteId: resource.id, available: true, ...(released ? { publishedVersion: resource.info.currentVersionId! } : {}), bindable: resource.bindable, checkedAt: timestamp, policyBindings: [], f5: resource.info } };
     if (existing) Object.assign(existing, entity); else doc.state.entities.push(entity);

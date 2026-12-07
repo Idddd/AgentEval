@@ -12,6 +12,7 @@ import { emptyNemoPolicy, nemoDraftStep } from "./nmgr-draft-sync";
 import { discoverNemo, mergeNemo } from "./nmgr-import";
 import { catalogFingerprint, discoverF5, mergeF5 } from "./nmgr-f5-import";
 import { addRequestMetadata, nmgrRequestContext } from "./nmgr-request-context";
+import { normalizeLocation } from "./entity-location";
 import { f5Trace, logF5 } from "./f5-trace";
 import { parseNemoPolicy } from "../src/features/nmgr/nemo-policy";
 
@@ -111,7 +112,7 @@ export class NmgrService {
     await this.db.writeDocument(this.documentId, doc);
   }
   private view(doc: NmgrDocument, actor: NmgrActor, submission?: string) {
-    const entities = doc.state.entities.filter(e => scope(e, actor) && (!e.imported || e.provider !== "F5" || e.sourceInstanceId === this.f5?.sourceId)), ids = new Set(entities.map(e => e.id));
+    const entities = doc.state.entities.filter(e => scope(e, actor) && (!e.imported || e.provider !== "F5" || e.sourceInstanceId === this.f5?.sourceId)).map(e => ({ ...e, location: normalizeLocation(e.location) })), ids = new Set(entities.map(e => e.id));
     const entries = Object.entries(doc.acceptance ?? {}).filter(([id]) => ids.has(id));
     const evaluationJobs = Object.fromEntries(entries.flatMap(([id, list]) => list.map(entry => [entry.id, acceptanceView(entry, id, doc.jobs[id], actor)] as const)));
     const accepted = submission && entries.flatMap(([, list]) => list).find(entry => entry.submissions.includes(submission));
@@ -467,7 +468,8 @@ export class NmgrService {
       const run = await request(`${policy}/test-runs/${job.runId}`);
       expect(run.id === job.runId && run.policyId === b.policyId && run.revision === b.revision, "Policy test evidence does not match this revision.");
       if (["queued", "running"].includes(run.status)) return;
-      this.recordRun(e, job, run);
+      const policyCases = run.results === undefined ? await this.caseResults(request, job.runId!) : undefined;
+      this.recordRun(e, job, policyCases?.length ? { ...run, results: policyCases } : run);
       e.status = e.runs[0]!.passed ? "TEST PASSED" : "TEST FAILED";
       job.status = "done";
     } else if (job.phase === "policy-publish") {
@@ -501,7 +503,8 @@ export class NmgrService {
       const run = await request(`/test-runs/${job.runId}`), versionRun = job.phase === "profile-version-poll";
       expect(run.id === job.runId && run.guardrailId === b.guardrailId && run.sourceDraftRevision === b.draftRevision && run.testModelRules === true && (!versionRun || run.subject === "version" && run.guardrailVersion === b.version), "Profile test evidence does not match this revision.");
       if (["queued", "running"].includes(run.status)) return;
-      this.recordRun(e, job, run);
+      const profileCases = run.results === undefined ? await this.caseResults(request, job.runId!) : undefined;
+      this.recordRun(e, job, profileCases?.length ? { ...run, results: profileCases } : run);
       expect(e.runs[0]!.passed, "NeMo profile tests failed. Review the recorded results.");
       move(versionRun ? "profile-release" : "profile-publish");
     } else if (job.phase === "profile-publish") {
@@ -514,6 +517,22 @@ export class NmgrService {
       expect(result.version === b.version && result.status === "ready", "NeMo version is not ready.");
       this.released(doc, e, job, b);
     } else fail(409, "Unknown pending operation.");
+  }
+  // Providers may expose a run summary without per-case evidence. Read the
+  // case list as a second, paginated call and project it onto the result shape
+  // the recorder expects.
+  private async caseResults(request: NmgrRemote["request"], runId: string) {
+    const results: { caseId: string; passed: boolean; actualDecision?: string; reason?: string }[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 50; page++) {
+      const query = `limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
+      const body = await request(`/test-runs/${encodeURIComponent(runId)}/cases?${query}`);
+      for (const item of body?.items ?? [])
+        results.push({ caseId: String(item.caseId), passed: item.passed === true, ...(typeof item.actualDecision === "string" ? { actualDecision: item.actualDecision } : {}), ...(typeof item.reason === "string" ? { reason: item.reason } : {}) });
+      cursor = typeof body?.nextCursor === "string" && body.nextCursor ? body.nextCursor : undefined;
+      if (!cursor) break;
+    }
+    return results;
   }
   private recordRun(e: Entity, job: NmgrJob, run: any) {
     const results = evaluationResults(run, job.phase);

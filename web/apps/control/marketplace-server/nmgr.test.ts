@@ -113,6 +113,28 @@ describe("V2 authoritative workflow", () => {
     expect((await f.service.snapshot(user)).state.entities[0]?.status).not.toBe("TEST PASSED");
     await expect(command(f, approver, { type: "action", id: draft.id, action: "approve" })).rejects.toThrow();
   });
+  it("reads per-case evidence when the provider run summary omits results", async () => {
+    const f = fixture();
+    await command(f, user, { type: "create", draft });
+    await command(f, tech, { type: "action", id: draft.id, action: "implement", provider: "NeMo", config: { scannerType: "keyword", direction: "request", content: "secret", versionName: "v1", versionDescription: "" } });
+    await command(f, tech, { type: "evaluate", id: draft.id, dataset: "acceptance", cases: [{ input: "secret", expected: "block", phase: "input" }, { input: "hello", expected: "allow", phase: "input" }] });
+    const original = f.remote.request;
+    let policyId = "";
+    const revisionOf = async () => (await original(`/policies/${policyId}/definition`)).revision;
+    f.remote.request = async (path, method, body) => {
+      if (path.endsWith("/definition")) return original(path, method, body);
+      const start = path.match(/^\/policies\/([^/]+)\/definition\/test-runs$/);
+      if (start) { policyId = start[1]!; return { id: "real-run", policyId, revision: await revisionOf(), status: "queued" }; }
+      if (path === `/policies/${policyId}/definition/test-runs/real-run`) return { id: "real-run", policyId, revision: await revisionOf(), status: "passed" };
+      if (path.startsWith("/test-runs/real-run/cases")) return { items: [{ caseId: "case-1", passed: true, actualDecision: "block" }, { caseId: "case-2", passed: true, actualDecision: "allow" }], nextCursor: null };
+      throw new Error(`unexpected remote call ${method} ${path}`);
+    };
+    for (let step = 0; step < 4; step++) await command(f, tech, { type: "advance", id: draft.id });
+    const entity = (await f.service.snapshot(user)).state.entities[0]!;
+    expect(entity.status).toBe("TEST PASSED");
+    expect(entity.runs[0]?.passed).toBe(true);
+    expect(entity.runs[0]?.cases).toBe(2);
+  });
   it("does not automatically replay an uncertain remote write", async () => {
     const f = fixture(); let writes = 0;
     await command(f, user, { type: "create", draft });
