@@ -370,7 +370,7 @@ function ImportedStatus({ item }: { item: Entity }) {
 function LiveStatus({ item }: { item: Entity }) {
   if (item.imported) return <span className={`nm-badge ${item.deployed !== null ? "good" : ""}`}>{!item.imported.available ? "Unavailable" : item.provider === "F5" && item.kind === "Profile" ? `F5 · ${item.imported.f5?.deploymentStatus ?? "Imported"}` : item.deployed !== null ? `Published in ${item.provider ?? "NeMo"}` : `${item.provider ?? "NeMo"} draft`}</span>;
   const tone = ["DEPLOYED", "SIGNED OFF", "TEST PASSED"].includes(item.status) ? "good" : item.status === "TEST FAILED" ? "bad" : item.status === "SIGNOFF REQUESTED" ? "warning" : "";
-  return <span className={`nm-badge ${tone}`}>{item.status === "DEPLOYED" ? `Released to ${item.provider ?? "NeMo"}` : item.status.toLowerCase().replace(/\b\w/g, letter => letter.toUpperCase())}</span>;
+  return <span className={`nm-badge ${tone}`}>{item.status.toLowerCase().replace(/\b\w/g, letter => letter.toUpperCase())}</span>;
 }
 
 function BackendObservation({ value }: { value?: ResourceObservation | undefined }) {
