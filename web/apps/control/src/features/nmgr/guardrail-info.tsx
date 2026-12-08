@@ -69,7 +69,7 @@ export function GuardrailInfo({
           </div>
           <div>
             <dt>Configuration version</dt>
-            <dd>{item.config?.versionName ?? `v${item.version}.0`}</dd>
+            <dd title={item.config?.versionName}>v{item.version}.0</dd>
           </div>
         </dl>
       </section>
