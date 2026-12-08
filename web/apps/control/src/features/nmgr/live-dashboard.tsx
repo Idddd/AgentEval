@@ -48,7 +48,7 @@ export function LiveDashboard({ state, bindings, actor, headers, refresh, onCrea
       {summary?.issues?.map((issue, index) => <p key={index}>{issue}</p>)}
       <p>— indicates an unavailable measurement.</p>
     </div>
-    <EnforcementList publishedCount={p => p.imported && !bindings[`${p.id}@${p.deployed}`]?.publishedRefs ? undefined : p.deployedRefs.length} profiles={profiles} state={state} role={actor.role} alertCounts={new Map(Object.entries(summary?.profiles ?? {}))} onModeChange={() => {}} live
+    <EnforcementList publishedCount={p => p.imported && !bindings[`${p.id}@${p.deployed}`]?.publishedRefs ? undefined : p.deployedRefs.length} profiles={profiles} state={state} role={actor.role} onModeChange={() => {}} live
       expandedProfile={selected?.id ?? ""} onExpandedProfileChange={setExpanded}
       renderOperations={profile => <LiveProfileOperations key={JSON.stringify([profile.id, profile.deployed, bindings[`${profile.id}@${profile.deployed}`]?.guardrailId])}
         profile={profile} state={state} bindings={bindings} actor={actor} headers={headers} refresh={refresh} stats={summary?.profiles?.[profile.id]} onOpen={onOpen} />} />

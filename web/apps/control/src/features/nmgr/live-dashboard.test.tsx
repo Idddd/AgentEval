@@ -42,8 +42,6 @@ it("reads scoped telemetry and pinned policy spans with the current connection a
   expect(within(scans).getByText("33.33 %")).toBeTruthy();
   expect(within(scans).getByText("Modify: 0")).toBeTruthy();
   expect(within(scans).getByText("Errors: —")).toBeTruthy();
-  expect(screen.getByLabelText("2 High severity findings for local-profile")).toBeTruthy();
-  expect(screen.getByLabelText("Unavailable Critical severity findings for other-profile")).toBeTruthy();
   expect(fetcher.mock.calls.map(([url]) => url)).toEqual(["/api/nmgr/v1/dashboard/summary"]);
   fireEvent.change(screen.getByLabelText("Control Unit"), { target: { value: "ISS" } });
   expect(screen.queryByRole("button", { name: "other-profile" })).toBeNull();

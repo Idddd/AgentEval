@@ -475,7 +475,7 @@ export function DemoNmgrApp() {
     ]),
   );
   const enforcementList = <EnforcementList key={`${role}-${view}`} profiles={activeProfiles} state={state}
-    role={role} alertCounts={alertCountsByProfile} onModeChange={changeMode} initialTime={operationsStarted.current}
+    role={role} onModeChange={changeMode} initialTime={operationsStarted.current}
     {...(view === "dashboard" ? { expandedProfile: selected, onExpandedProfileChange: (id: string) => go("Profile", "dashboard", id) } : {})}
     renderOperations={(profile) => <ProfileDashboardOperations profile={profile} state={state} role={role} dirty={dirty} busy={busy} initialTime={operationsStarted.current} updateState={updateState} onGuardrail={setMonitorGuardrail} />} />;
   function backToAlerts() {

@@ -8,11 +8,10 @@ import { operatingProfile, operatingModeLabel } from "./profile-operations-state
 import { Sheet, SheetTitle } from "@/components/ui/sheet";
 import { ResizableSheetContent } from "./resizable-sheet";
 
-export function EnforcementList({ profiles, state, role, alertCounts, publishedCount, onModeChange, renderOperations, initialTime = Date.now(), live = false, expandedProfile, onExpandedProfileChange }: {
+export function EnforcementList({ profiles, state, role, publishedCount, onModeChange, renderOperations, initialTime = Date.now(), live = false, expandedProfile, onExpandedProfileChange }: {
   profiles: Entity[];
   state: State;
   role: Role;
-  alertCounts: ReadonlyMap<string, { critical: number | null; warning: number | null }>;
   publishedCount?: (profile: Entity) => number | undefined;
   onModeChange: (item: Entity, mode: Entity["mode"]) => void;
   renderOperations?: (item: Entity) => ReactNode;
@@ -57,13 +56,6 @@ export function EnforcementList({ profiles, state, role, alertCounts, publishedC
           <tbody>{rows.slice((page - 1) * 6, page * 6).map((item) => <tr key={item.id}>
             <td><div className="nm-profile-identity"><div>
               <div className="nm-profile-title"><strong>{renderOperations ? <button className="nm-entity-name-link" aria-expanded={expanded === item.id} onClick={() => setExpanded(expanded === item.id ? "" : item.id)}>{item.name}</button> : item.name}</strong>
-                <span className="nm-profile-alert-counts">{(["critical", "warning"] as const).map(level => {
-                  const count = alertCounts.get(item.id)?.[level] ?? (!live ? 0 : null);
-                  const label = !live ? `${level.toUpperCase()} alerts` : (level === "critical" ? "Critical severity findings" : "High severity findings");
-                  return <span key={level} className={`nm-alert-badge nm-alert-count ${level}`}
-                    aria-label={`${count ?? "Unavailable"} ${label} for ${item.name}`}
-                    title={`${label}: ${count ?? "Unavailable"}`}>{count ?? "—"}</span>;
-                })}</span>
               </div>
               {!live ? <EntitySummary item={item} state={state} /> : <small>Published Ver.: <strong>{item.deployed}.0</strong> · {(publishedCount ? publishedCount(item) : item.deployedRefs.length) ?? "—"} Guardrails Set · {item.provider ?? "NeMo"}</small>}
             </div></div></td>
