@@ -1,11 +1,11 @@
-import { deployedEntity, type State, type Entity, type Role } from "./model";
+import { deployedEntity, isTerminalStatus, type State, type Entity, type Role } from "./model";
 import { initializeProfileRuntime, setGuardrailMode, transitionProfile, trafficEvents, profileStages, stageEvents, type GuardrailMode, type ProfileAction } from "../business-demo/profile-runtime";
 import type { Entity as OperatingProfile } from "../business-demo/model";
 import { compactTraces, assertStorageCapacity } from "../business-demo/trace-retention";
 
 export function operatingProfile(profile: Entity, state: State, now: number): OperatingProfile {
   const active = deployedEntity(profile);
-  const guards = profile.deployedRefs.map((id) => state.entities.find((item) => item.id === id && item.kind === "Guardrail" && item.deployed !== null)).filter((guard): guard is Entity => !!guard).map(deployedEntity);
+  const guards = profile.deployedRefs.map((id) => state.entities.find((item) => item.id === id && item.kind === "Guardrail" && item.deployed !== null && !isTerminalStatus(item.status))).filter((guard): guard is Entity => !!guard).map(deployedEntity);
   const preventing = profile.runtime?.modes ? Object.values(profile.runtime.modes).includes("active")
     : profile.runtime ? (profile.runtime.stages?.[0]?.mode ?? (profile.runtime.approval === "approved" ? "active" : "monitoring")) !== "monitoring"
     : profile.mode !== "Pass all";
@@ -28,7 +28,7 @@ export function operatingProfile(profile: Entity, state: State, now: number): Op
 }
 
 function target(state: State, id: string, role?: Role): Entity {
-  const profile = state.entities.find((item) => item.id === id && item.kind === "Profile" && item.deployed !== null);
+  const profile = state.entities.find((item) => item.id === id && item.kind === "Profile" && item.deployed !== null && !isTerminalStatus(item.status));
   if (!profile) throw new Error("Select a deployed Profile.");
   if (role && role !== "IT Admin" && profile.unit !== "ISS") throw new Error("Profile is outside the current Control Unit scope.");
   return profile;
@@ -55,7 +55,7 @@ export function appendOperatingTraffic(state: State, id: string, scenario: "safe
   const adapted = operatingProfile(profile, state, now);
   if (adapted.runtime?.bypass) return state;
   const next = { ...adapted, runtime: { ...adapted.runtime!, events: [...trafficEvents(adapted, now, scenario, crypto.randomUUID()), ...(adapted.runtime?.events ?? [])] } };
-  const profiles = state.entities.filter((item) => item.kind === "Profile" && item.deployed !== null && (item.id === id || item.runtime)).map((item) => item.id === id ? next : operatingProfile(item, state, now));
+  const profiles = state.entities.filter((item) => item.kind === "Profile" && item.deployed !== null && !isTerminalStatus(item.status) && (item.id === id || item.runtime)).map((item) => item.id === id ? next : operatingProfile(item, state, now));
   const retained = compactTraces(profiles, now);
   assertStorageCapacity(retained);
   const runtimes = new Map(retained.map((item) => [item.id, item.runtime!]));

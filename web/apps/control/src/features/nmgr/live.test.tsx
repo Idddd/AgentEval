@@ -605,3 +605,15 @@ it("loads an example from the configured keywords", async () => {
   expect((screen.getByLabelText("Case 2 input") as HTMLInputElement).value).not.toMatch(/Medical record|Biometric data/i);
   expect(screen.getByRole("button", { name: "Run tests" }).hasAttribute("disabled")).toBe(false);
 });
+
+it("hides terminal lifecycle records from the workbench list", async () => {
+  serveWorkspace([
+    liveEntity("active-control", "Guardrail", { status: "DRAFT", deployed: null }),
+    liveEntity("cancelled-control", "Guardrail", { status: "CANCELED", deployed: null }),
+    liveEntity("retired-control", "Guardrail", { status: "DECOMMISSIONED", deployed: 1 }),
+  ], "IT Admin");
+  render(<NmgrMode />);
+  expect(await screen.findByRole("button", { name: "active-control" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "cancelled-control" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "retired-control" })).toBeNull();
+});

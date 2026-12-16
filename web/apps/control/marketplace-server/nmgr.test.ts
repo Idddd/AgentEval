@@ -147,6 +147,50 @@ describe("V2 authoritative workflow", () => {
   });
 });
 
+describe("Cancel and Decommission lifecycle API", () => {
+  it("cancels an unsigned local request as User and keeps a terminal audit record", async () => {
+    const f = fixture();
+    await command(f, user, { type: "create", draft });
+    await expect(command(f, tech, { type: "action", id: draft.id, action: "cancel" })).rejects.toThrow(/Control Unit User/);
+    await expect(command(f, user, { type: "action", id: draft.id, action: "decommission" })).rejects.toThrow(/Control Unit Approver/);
+    const cancelled = await command(f, user, { type: "action", id: draft.id, action: "cancel", reason: "duplicate request" });
+    expect(cancelled.state.entities.find(e => e.id === draft.id)?.status).toBe("CANCELED");
+    expect(cancelled.state.audit.some(a => a.action === "cancel: duplicate request")).toBe(true);
+    await expect(command(f, approver, { type: "action", id: draft.id, action: "decommission" })).rejects.toThrow(/already canceled/);
+    await expect(command(f, user, { type: "action", id: draft.id, action: "cancel" })).rejects.toThrow(/already canceled/);
+  });
+  it("decommissions only after sign-off and only through the approver", async () => {
+    const f = fixture();
+    await command(f, user, { type: "create", draft });
+    await expect(command(f, approver, { type: "action", id: draft.id, action: "decommission" })).rejects.toThrow(/only available after sign-off/);
+    const doc = (await f.db.readDocument<NmgrDocument>("nmgr:test"))!;
+    Object.assign(doc.state.entities[0]!, { status: "SIGNED OFF", deployed: 1, sourcePending: false, provider: "NeMo" });
+    await f.db.writeDocument("nmgr:test", doc);
+    await expect(command(f, user, { type: "action", id: draft.id, action: "decommission" })).rejects.toThrow(/Control Unit Approver/);
+    const retired = await command(f, approver, { type: "action", id: draft.id, action: "decommission", reason: "retired" });
+    expect(retired.state.entities.find(e => e.id === draft.id)?.status).toBe("DECOMMISSIONED");
+    expect(retired.state.audit.some(a => a.action === "decommission: retired")).toBe(true);
+    await expect(command(f, approver, { type: "action", id: draft.id, action: "decommission" })).rejects.toThrow(/already canceled|already decommissioned/);
+  });
+  it("refuses to decommission a Guardrail still referenced by an active Profile", async () => {
+    const f = fixture();
+    await command(f, user, { type: "create", draft });
+    const doc = (await f.db.readDocument<NmgrDocument>("nmgr:test"))!;
+    const guard = doc.state.entities[0]!;
+    Object.assign(guard, { status: "DEPLOYED", deployed: 1, sourcePending: false, provider: "NeMo" });
+    doc.state.entities.push({ ...guard, id: "profile-one", kind: "Profile", refs: [draft.id], deployedRefs: [draft.id], deployed: 1, status: "DEPLOYED" });
+    await f.db.writeDocument("nmgr:test", doc);
+    await expect(command(f, approver, { type: "action", id: draft.id, action: "decommission" })).rejects.toThrow(/still referenced by active Profile/);
+  });
+  it("rejects Cancel on an imported provider record", async () => {
+    const f = fixture();
+    await command(f, user, { type: "create", draft });
+    const doc = (await f.db.readDocument<NmgrDocument>("nmgr:test"))!;
+    doc.state.entities[0]!.imported = { remoteId: draft.id, available: true, checkedAt: new Date().toISOString(), policyBindings: [] };
+    await f.db.writeDocument("nmgr:test", doc);
+    await expect(command(f, user, { type: "action", id: draft.id, action: "cancel" })).rejects.toThrow(/managed in NeMo/);
+  });
+});
 describe("sign-off approver selection", () => {
   it("stores the approver chosen at creation", async () => {
     const f = fixture();

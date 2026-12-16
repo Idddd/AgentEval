@@ -4,7 +4,7 @@ import { diagnosticResponse } from "./diagnostics";
 import { matchRestRoute, noQuery } from "./nmgr-rest-contract";
 import type { modeCommandSchema } from "./nmgr-dashboard-mode";
 import type { NmgrService } from "./nmgr";
-import { profilesUsingGuardrail, type Entity } from "../src/features/nmgr/model";
+import { profilesUsingGuardrail, isTerminalStatus, type Entity } from "../src/features/nmgr/model";
 import { addRequestMetadata } from "./nmgr-request-context";
 
 type Snapshot = Awaited<ReturnType<NmgrService["snapshot"]>> & { accessMode?: string };
@@ -120,6 +120,7 @@ export async function nmgrRestApi(request: Request, invoke: Legacy): Promise<Res
     if (route.mode === "detail") return json(details(snapshot, resource(snapshot, id, route.kind)));
     if (["entities", "candidates", "approvals", "deployments"].includes(route.mode)) {
       let entities = snapshot.state.entities.filter(e => !route.kind || e.kind === route.kind);
+      if (!query.status) entities = entities.filter(e => !isTerminalStatus(e.status));
       if (route.mode === "candidates") entities = entities.filter(e => ["TEST READY", "TEST PASSED", "TEST FAILED"].includes(e.status));
       if (route.mode === "approvals") entities = entities.filter(e => e.status === "SIGNOFF REQUESTED");
       if (route.mode === "deployments") entities = entities.filter(e => e.status === "SIGNED OFF" || e.deployed !== null);

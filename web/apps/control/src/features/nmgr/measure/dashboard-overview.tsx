@@ -3,7 +3,7 @@ import { ArrowLeft, ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetTitle } from "@/components/ui/sheet";
 import { ResizableSheetContent } from "../resizable-sheet";
-import { deployedEntity, type Entity, type State } from "../model";
+import { deployedEntity, isTerminalStatus, type Entity, type State } from "../model";
 import { useScanNavigation } from "./use-scan-navigation";
 import { MeasureCard } from "./measure-shared";
 import { MeasureProfileOperations } from "./profile-operations-drawer";
@@ -20,7 +20,7 @@ export function DashboardMeasureOverview({ state, profiles, scans, now, renderOp
   const decision = (scan: Scan) => scan.result === "Transferred" ? "Modified" : scan.result;
   const recent = scans.filter(scan => { const age = now - Date.parse(scan.time); return age >= 0 && age <= 600_000; });
   const filtered = recent.filter(scan => route.decision === "all" || decision(scan) === route.decision);
-  const guards = state.entities.filter(item => item.kind === "Guardrail" && item.deployed !== null && profiles.some(profile => profile.deployedRefs.includes(item.id))).map(deployedEntity);
+  const guards = state.entities.filter(item => item.kind === "Guardrail" && item.deployed !== null && !isTerminalStatus(item.status) && profiles.some(profile => profile.deployedRefs.includes(item.id))).map(deployedEntity);
   const hits = (id: string) => filtered.filter(scan => scan.guardrail === id);
   const guardRows = [...guards].sort((a, b) => hits(b.id).length - hits(a.id).length || a.name.localeCompare(b.name));
   const agentRows = profiles.filter(profile => !profile.runtime?.bypass && profile.mode !== "Pass all").sort((a, b) => filtered.filter(s => s.profile === b.id).length - filtered.filter(s => s.profile === a.id).length || a.name.localeCompare(b.name));

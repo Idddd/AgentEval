@@ -65,6 +65,9 @@ F5 真实目录导入新增 `POST /api/nmgr/v1/integrations/f5/imports`（请求
 | Deployment 列表 | `GET /deployments?kind=Profile` 或 `kind=Guardrail` | 当前 SIGNED OFF 和曾经发布的资源；结合 jobs 判断发布中/失败 |
 | 发布上下文 | `GET /deployments/{id}` | 当前实体、job、binding；不是不可变的部署历史记录 |
 | 发起发布 | `POST /guardrails/{id}/deployments`、`POST /profiles/{id}/deployments` | Tech 操作，保持审批和评测前置校验 |
+| 取消（签核前） | `POST /guardrails/{id}/cancel`、`POST /profiles/{id}/cancel` | 仅 User 可触发；只允许本地创建（非 imported）且状态在 SIGNED OFF 之前；软删除为 CANCELED，不可再流转 |
+| 退役（签核后） | `POST /guardrails/{id}/decommission`、`POST /profiles/{id}/decommission` | 仅 User Admin 可触发；只允许本地创建（非 imported）的 SIGNED OFF / DEPLOYED；软删除为 DECOMMISSIONED；Guardrail 仍被活动 Profile 引用时拒绝 |
+| Used by Profiles | Guardrail 详情 `usedByProfiles` | 只统计 `deployed` 的 Profile 引用；仅草稿引用不再返回 |
 | 任务列表 / 详情 | `GET /jobs`、`GET /jobs/{id}` | ID 是资源 ID，返回它当前任务，后续流程可能替换它 |
 | 推进 / 对账恢复 | `POST /jobs/{id}/advance`、`POST /jobs/{id}/reconcile` | 一次推进一步；GET 不会执行任务，没有自动后台 worker |
 | Trace | `GET /audit-events` | 配置操作历史，非会话流量 trace |

@@ -93,19 +93,14 @@ export function GuardrailInfo({
               >
                 <span>
                   <strong>{profile.name}</strong>
-                  <small>
-                    {profile.deployed !== null &&
-                    profile.deployedRefs.includes(item.id)
-                      ? "Deployed reference"
-                      : "Draft reference"}
-                  </small>
+                  <small>Deployed reference</small>
                 </span>
                 <ChevronRight size={16} />
               </button>
             ))}
           </div>
         ) : (
-          <p className="nm-muted">No Profile references this Guardrail.</p>
+          <p className="nm-muted">No deployed Profile references this Guardrail.</p>
         )}
       </section>
     </div>

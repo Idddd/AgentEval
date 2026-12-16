@@ -87,6 +87,8 @@ X-Marketplace-Connection: <connectionRevision>
 | `action: request` | 作者 User | 提交审批 |
 | `action: approve` / `reject` | User Admin | 独立审批/驳回 |
 | `action: deploy` | IT Admin | 发布已测试且已签署的版本 |
+| `action: cancel` | User | 签核前取消本地创建的记录（CANCELED，终态软删除） |
+| `action: decommission` | User Admin | 签核后退役本地创建的记录（DECOMMISSIONED，终态软删除） |
 | `advance` | 发起任务的 Tech，草稿同步也允许原作者 | 推进当前任务一步；使用新 UUID 和最新 revision |
 | `reconcile` | 同上 | 恢复失败或结果不确定的操作；必要时提供 `remoteId` |
 

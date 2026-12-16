@@ -39,7 +39,7 @@ export const responseSchemas = {
   Revision: obj(metadata, ["name", "description", "policies", "refs", "unit", "location", "mandatory", "attributes"]),
   Entity: obj({
     ...metadata, id: text, kind: choice("Guardrail", "Profile"), sourcePending: bool, sourceInstanceId: text,
-    status: choice("DRAFT", "TEST READY", "TEST FAILED", "TEST PASSED", "SIGNOFF REQUESTED", "SIGNED OFF", "DEPLOYED"),
+    status: choice("DRAFT", "TEST READY", "TEST FAILED", "TEST PASSED", "SIGNOFF REQUESTED", "SIGNED OFF", "DEPLOYED", "CANCELED", "DECOMMISSIONED"),
     custodian: text, approver: text, version, deployed: { type: ["integer", "null"], minimum: 1 }, updated: text, deployedAt: text,
     deployedRefs: strings, runs: list(ref("EvaluationRun")), mode: choice("Normal", "Pass all", "Block all"),
     configurationRevision: integer, signedBy: text, revisions: map(ref("Revision")), imported: ref("ImportedResource"), runtime: ref("RuntimeCompatibility"),

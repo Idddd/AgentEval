@@ -63,7 +63,7 @@ export const commandFields = {
   ...fields(forms, { draft: "Editable business fields for create, edit or the next revision." }),
   ...under("draft", draftFields),
   id: field("Marketplace ID of the Guardrail or Profile affected by the legacy command.", "Selected resource in the current detail, approval or job panel."),
-  action: field("Workflow transition: implement, request, approve, reject, or deploy.", "Button action on the selected resource; render it only where the current workflow and role allow it."),
+  action: field("Workflow transition: implement, request, approve, reject, deploy, cancel, or decommission.", "Button action on the selected resource; render it only where the current workflow and role allow it. Cancel and Decommission are currently API-only lifecycle endings."),
   provider: field("NeMo or F5 implementation source. Provider selection is fixed once assigned.", `${implementation} Source selector.`),
   config: field("Executable scanner configuration supplied when saving implementation.", implementation),
   ...under("config", configFields),
@@ -74,7 +74,7 @@ export const commandFields = {
     expected: "Expected scanner outcome, allow or block. A passing case must match the expected decision.",
     phase: "Input or output case direction. Omission defaults to input.",
   })),
-  reason: field("Explanation recorded for a rejection.", "Guardrail or Profile Sign-Off → rejection reason field."),
+  reason: field("Explanation recorded for a rejection or a Cancel/Decommission action.", "Guardrail or Profile Sign-Off rejection reason field, and the optional reason sent with lifecycle-end API actions."),
   remoteId: field("Optional provider UUID for reconciling a known remote resource after an uncertain result.", "Reconcile action. The bundled V3 button normally omits this value."),
 };
 const jobFields = {
@@ -133,7 +133,7 @@ const detailFields = {
   item: field("Selected resource and its workflow state.", "Guardrail, Profile, Sign-Off or Deployment detail header and sections."),
   job: field("Current provider task for this item, or null when no task exists.", backend),
   binding: field("Provider IDs and versions for this resource revision, or null before a binding exists.", `${detail} Backend status and published references.`),
-  usedByProfiles: field("Visible Profiles referencing this Guardrail in the current draft or deployed configuration. Each Profile appears once.", "Guardrail detail → Used by Profiles. Use the profile ID for navigation."),
+  usedByProfiles: field("Visible Profiles whose deployed configuration references this Guardrail. Profiles that only reference it in their current draft are not included. Each Profile appears once.", "Guardrail detail → Used by Profiles. Use the profile ID for navigation."),
   relatedGuardrails: field("Visible Guardrails referenced by the selected Profile.", "Profile detail and the Profile operations drawer."),
 };
 const versionColumns = fields("Imported F5 Guardrail → Scanner versions.", {
@@ -243,7 +243,7 @@ export const workflowFields = {
       kind: "Guardrail or Profile; determines detail and workflow layout.",
       sourcePending: "True while Tech still needs to choose the implementation source.",
       sourceInstanceId: "Identifier of the provider instance associated with the record. Used for connection matching.",
-      status: "Workflow status badge and filter. DRAFT displays Draft; TEST READY, TEST PASSED and TEST FAILED display Evaluation ready, passed and failed; SIGNOFF REQUESTED displays Sign-off requested; SIGNED OFF displays Signed off; DEPLOYED displays Deployed.",
+      status: "Workflow status badge and filter. DRAFT displays Draft; TEST READY, TEST PASSED and TEST FAILED display Evaluation ready, passed and failed; SIGNOFF REQUESTED displays Sign-off requested; SIGNED OFF displays Signed off; DEPLOYED displays Deployed; CANCELED and DECOMMISSIONED are terminal soft-delete states displayed as Canceled and Decommissioned.",
       custodian: "Display name of the record owner.",
       approver: "Display name recorded for this record's approval workflow.",
       updated: "Last modification timestamp, displayed in Last Modified.",
@@ -352,7 +352,7 @@ export const workflowFields = {
   Pagination: fields("Table footer and pagination controls.", { page: "One-based page number returned.", pageSize: "Maximum rows per page requested.", total: "Count of matching visible records.", totalPages: "Number of pages for this page size; zero if no results." }),
   ResourceList: { ...listFields, ...fields("List rows → backend status and version badges.", { jobs: "Current jobs keyed by resource ID for items on this page.", bindings: "Available provider bindings keyed by resourceId@businessVersion for items on this page." }) },
   ResourceDetail: detailFields,
-  ProfileUsage: fields("Guardrail detail → Used by Profiles.", { id: "Marketplace Profile ID used to open its detail.", name: "Profile display name.", draftReference: "The current Profile configuration includes this Guardrail.", deployedReference: "The deployed Profile configuration includes this Guardrail. Both flags can be true." }),
+  ProfileUsage: fields("Guardrail detail → Used by Profiles (deployed references only).", { id: "Marketplace Profile ID used to open its detail.", name: "Profile display name.", draftReference: "The current Profile configuration also includes this Guardrail.", deployedReference: "The deployed Profile configuration includes this Guardrail. Always true for entries in this list." }),
   BusinessVersion: fields(versions, { version: "Recorded Marketplace business version number.", isCurrent: "Identifies the current working version.", isDeployed: "Identifies the currently deployed business version." }),
   BusinessVersionList: { ...context, items: field("Distinct recorded Marketplace business versions, newest first. Provider-native versions are available in resource detail where supplied.", "All versions list. Read version, isCurrent and isDeployed for each row.") },
   ResourceMutation: { ...detailFields, ...fields(backend, { jobId: "Current job ID, or null when no job was created.", jobUrl: "Relative status URL for the current job, or null when no job exists." }) },

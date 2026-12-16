@@ -16,6 +16,7 @@ import { nmgrRestApi, type DashboardRequest } from "./nmgr-rest-api";
 import { currentActorPath, restBase } from "./nmgr-rest-contract";
 import { EvaluationError, guardrailEvaluation } from "./guardrail-evaluation";
 import { browserOriginsDocument, browserOriginsPath, browserOriginsSchema, browserOriginsStatus, crossOriginResource, deploymentBrowserOrigins } from "./nmgr-browser-origins";
+import { isTerminalStatus } from "../src/features/nmgr/model";
 
 const stores = new Map<string, ReturnType<typeof openDatabase>>();
 const accountSchema = z.record(z.string().min(1), z.object({ name: z.string().min(1).max(160), role: z.enum(["User", "User Admin", "IT Admin"]), unit: z.string().min(1).max(100) }).strict());
@@ -207,7 +208,7 @@ async function nmgrWorkspaceApi(request: Request, env: NodeJS.ProcessEnv, fetche
     if (dashboard?.kind === "summary") {
       const snapshot = await service.snapshot(actor);
       const visible = snapshot.state.entities.filter(e => !dashboard.unit || e.unit === dashboard.unit);
-      const published = visible.filter(e => e.deployed !== null);
+      const published = visible.filter(e => e.deployed !== null && !isTerminalStatus(e.status));
       const profiles = published.filter(e => e.kind === "Profile").map(e => {
         const binding = snapshot.bindings[`${e.id}@${e.deployed}`];
         const linked = e.provider !== "F5" && !e.sourcePending && binding?.released &&

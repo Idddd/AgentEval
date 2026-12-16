@@ -11,7 +11,11 @@ export type Status =
   | "TEST PASSED"
   | "SIGNOFF REQUESTED"
   | "SIGNED OFF"
-  | "DEPLOYED";
+  | "DEPLOYED"
+  | "CANCELED"
+  | "DECOMMISSIONED";
+export const terminalStatuses: Status[] = ["CANCELED", "DECOMMISSIONED"];
+export const isTerminalStatus = (status: Status) => terminalStatuses.includes(status);
 export type Role = "User" | "User Admin" | "IT Admin";
 export const accounts: Role[] = ["User", "User Admin", "IT Admin"];
 export function roleForOwner(owner: string): Role {
@@ -87,8 +91,8 @@ export type Revision = Pick<
   | "provider"
 > & { threshold?: number; thresholdMetric?: Entity["thresholdMetric"]; thresholdWindow?: number | undefined };
 export function profilesUsingGuardrail(state: State, id: string) {
-  return state.entities.filter(profile => profile.kind === "Profile" &&
-    (profile.refs.includes(id) || (profile.deployed !== null && profile.deployedRefs.includes(id))));
+  return state.entities.filter(profile => profile.kind === "Profile" && !isTerminalStatus(profile.status) &&
+    profile.deployed !== null && profile.deployedRefs.includes(id));
 }
 export const sourceLabel = (item: Entity) => item.sourcePending ? "Pending Tech selection" : item.provider ?? "NeMo";
 export function deployedEntity(item: Entity): Entity {
@@ -113,6 +117,8 @@ export type Action =
   | "reject"
   | "deploy"
   | "revise"
+  | "cancel"
+  | "decommission"
   | "Normal"
   | "Pass all"
   | "Block all";
@@ -128,6 +134,7 @@ export function hasTechnicalPass(e: Entity): boolean {
   );
 }
 export function allowed(e: Entity, action: Action, role: Role): boolean {
+  if (isTerminalStatus(e.status)) return false;
   switch (action) {
     case "implement":
       return (
@@ -162,6 +169,18 @@ export function allowed(e: Entity, action: Action, role: Role): boolean {
         e.kind === "Guardrail" &&
         role === "IT Admin" &&
         e.status === "SIGNED OFF"
+      );
+    case "cancel":
+      return (
+        role === "User" &&
+        !e.imported &&
+        ["DRAFT", "TEST READY", "TEST FAILED", "TEST PASSED", "SIGNOFF REQUESTED"].includes(e.status)
+      );
+    case "decommission":
+      return (
+        role === "User Admin" &&
+        !e.imported &&
+        ["SIGNED OFF", "DEPLOYED"].includes(e.status)
       );
     case "revise":
       return (
@@ -283,6 +302,8 @@ export function transition(
     e.deployedAt = e.updated;
     e.status = "DEPLOYED";
   }
+  if (action === "cancel") e.status = "CANCELED";
+  if (action === "decommission") e.status = "DECOMMISSIONED";
   if (["Normal", "Pass all", "Block all"].includes(action))
     e.mode = action as Entity["mode"];
   return {
@@ -328,7 +349,7 @@ export function addEntity(state: State, e: Entity, role: Role = "User"): State {
       e.refs.some(
         (id) =>
           !state.entities.some(
-            (g) => g.id === id && g.kind === "Guardrail" && g.deployed !== null,
+            (g) => g.id === id && g.kind === "Guardrail" && g.deployed !== null && !isTerminalStatus(g.status),
           ),
       ))
   )
@@ -340,6 +361,7 @@ export function addEntity(state: State, e: Entity, role: Role = "User"): State {
         (g) =>
           g.kind === "Guardrail" &&
           g.deployed !== null &&
+          !isTerminalStatus(g.status) &&
           g.mandatory &&
           (g.location === "ALL" ||
             e.location === "ALL" ||

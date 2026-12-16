@@ -17,7 +17,7 @@ export function LiveForm({ kind, initial, mode, state, controlUnit, approvers, b
   const approverOptions = [...new Set([...(approvers?.length ? approvers : ["Control Unit Approver"]), ...(initial?.approver ? [initial.approver] : [])])];
   const [draft, setDraft] = useState(() => initial ? toDraft(initial) : { id: `${kind === "Profile" ? "pf" : "gr"}-${crypto.randomUUID()}`, kind, name: "", description: "", location: "ALL", mandatory: false, refs: [] as string[], attributes: { bu: "", agent: "", data: "" }, threshold: 5, approver: approverOptions[0] ?? "Control Unit Approver" });
   const [guardQuery, setGuardQuery] = useState("");
-  const guards = state.entities.filter(e => e.kind === "Guardrail" && e.deployed != null && !e.sourcePending && (!e.imported || e.imported.available && e.imported.bindable !== false));
+  const guards = state.entities.filter(e => e.kind === "Guardrail" && e.deployed != null && e.status !== "CANCELED" && e.status !== "DECOMMISSIONED" && !e.sourcePending && (!e.imported || e.imported.available && e.imported.bindable !== false));
   const selectedGuard = guards.find(e => draft.refs.includes(e.id));
   const profileSource = initial ? initial.provider ?? "NeMo" : selectedGuard ? selectedGuard.provider ?? "NeMo" : undefined;
   return <section className={embedded ? undefined : "nm-card nm-padding nm-request-page"}>

@@ -9,7 +9,7 @@ export const currentActorPath = restBase + currentActorRoute;
 const page = z.string().regex(/^[1-9]\d*$/).transform(Number).pipe(z.number().int().max(1_000_000)).default(1);
 const pageSize = z.string().regex(/^[1-9]\d*$/).transform(Number).pipe(z.number().int().max(100)).default(20);
 const paging = { page, pageSize, q: z.string().trim().max(200).optional(), order: z.enum(["asc", "desc"]).default("desc") };
-export const entityQuery = z.object({ ...paging, sort: z.enum(["id", "name", "updated"]).default("updated"), status: z.enum(["DRAFT", "TEST READY", "TEST FAILED", "TEST PASSED", "SIGNOFF REQUESTED", "SIGNED OFF", "DEPLOYED"]).optional(), kind: z.enum(["Guardrail", "Profile"]).optional(), provider: z.enum(["NeMo", "F5"]).optional(), unit: z.string().max(100).optional() }).strict();
+export const entityQuery = z.object({ ...paging, sort: z.enum(["id", "name", "updated"]).default("updated"), status: z.enum(["DRAFT", "TEST READY", "TEST FAILED", "TEST PASSED", "SIGNOFF REQUESTED", "SIGNED OFF", "DEPLOYED", "CANCELED", "DECOMMISSIONED"]).optional(), kind: z.enum(["Guardrail", "Profile"]).optional(), provider: z.enum(["NeMo", "F5"]).optional(), unit: z.string().max(100).optional() }).strict();
 export const auditQuery = z.object({ ...paging, resourceId: z.string().regex(/^[a-z][a-z0-9-]{2,63}$/).optional(), actor: z.string().max(160).optional(), from: z.iso.datetime({ offset: true }).optional(), to: z.iso.datetime({ offset: true }).optional() }).strict();
 export const jobQuery = z.object({ ...paging, status: z.enum(["pending", "failed", "uncertain", "done"]).optional(), resourceId: z.string().regex(/^[a-z][a-z0-9-]{2,63}$/).optional() }).strict();
 export const evaluationQuery = z.object({ ...paging, version: z.string().regex(/^[1-9]\d*$/).transform(Number).pipe(z.number().int().positive()).optional(), resourceId: z.string().regex(/^[a-z][a-z0-9-]{2,63}$/).optional() }).strict();
@@ -20,6 +20,7 @@ const updateDraft = createDraft.omit({ id: true });
 export const createBody = z.object({ ...mutationEnvelope, expectedRevision: mutationEnvelope.expectedRevision.optional(), draft: createDraft }).strict();
 export const updateBody = z.object({ ...mutationEnvelope, draft: updateDraft }).strict();
 export const actionBody = z.object(mutationEnvelope).strict();
+export const retireBody = z.object({ ...mutationEnvelope, reason: z.string().trim().max(2000).optional() }).strict();
 export const rejectBody = z.object({ ...mutationEnvelope, reason: z.string().trim().min(1).max(2000) }).strict();
 export const implementBody = z.object({ ...mutationEnvelope, provider: z.enum(["NeMo", "F5"]), config: unifiedConfigSchema.strict() }).strict();
 export const evaluateBody = z.object({ ...mutationEnvelope, dataset: z.string().min(1).max(160), cases: z.array(caseSchema).max(500) }).strict();
@@ -38,6 +39,8 @@ for (const [collection, kind] of [["guardrails", "Guardrail"], ["profiles", "Pro
   add({ method: "POST", path: `${path}/{id}/revisions`, operationId: `revise${kind}`, mode: "command", action: "revise", body: updateBody, response: "ResourceMutation", summary: `Create the next ${kind} business revision` });
   add({ method: "POST", path: `${path}/{id}/approval-requests`, operationId: `request${kind}Approval`, mode: "command", action: "request", body: actionBody, response: "ResourceMutation", summary: `Submit ${kind} for sign-off` });
   add({ method: "POST", path: `${path}/{id}/deployments`, operationId: `deploy${kind}`, mode: "command", action: "deploy", body: actionBody, response: "ResourceMutation", summary: `Queue publication of the approved ${kind}` });
+  add({ method: "POST", path: `${path}/{id}/cancel`, operationId: `cancel${kind}`, mode: "command", action: "cancel", body: retireBody, response: "ResourceMutation", summary: `Cancel an unsigned ${kind} and end its lifecycle (soft delete, no further transitions)` });
+  add({ method: "POST", path: `${path}/{id}/decommission`, operationId: `decommission${kind}`, mode: "command", action: "decommission", body: retireBody, response: "ResourceMutation", summary: `Decommission a signed-off or deployed ${kind} (soft delete, no further transitions)` });
 }
 restRoutes.push(
   { method: "GET", path: currentActorRoute, operationId: "getCurrentMarketplaceActor", tag: "Identity", mode: "identity", response: "CurrentMarketplaceActor", summary: "Read the current Marketplace identity, workbench role and control unit" },

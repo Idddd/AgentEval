@@ -44,6 +44,8 @@ export const commandExamples = {
   approve: example("User Admin: approve independently of author", { type: "action", id: draft.id, action: "approve" }),
   reject: example("User Admin: reject with reason", { type: "action", id: draft.id, action: "reject", reason: "Revise the policy" }),
   deploy: example("IT Admin: queue release of signed-off, tested revision", { type: "action", id: draft.id, action: "deploy" }),
+  cancel: example("User: cancel an unsigned request", { type: "action", id: draft.id, action: "cancel", reason: "No longer needed" }),
+  decommission: example("User Admin: decommission a signed-off or deployed record", { type: "action", id: draft.id, action: "decommission", reason: "Retired" }),
   advance: example("Initiating Tech/authorized author: advance one pending job step", { type: "advance", id: draft.id }),
   reconcile: example("Recover a failed/uncertain operation before retrying", { type: "reconcile", id: draft.id }),
   createProfile: example("User: compose existing same-provider Guardrails", { type: "create", draft: { ...draft, id: "customer-profile", kind: "Profile", name: "Customer profile", refs: [draft.id] } }),

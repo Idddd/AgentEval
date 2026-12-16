@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { emptyConfig } from "../business-demo/evaluation";
 import {
   seed,
   transition,
@@ -9,6 +10,8 @@ import {
   accounts,
   canAuthor,
   deployedEntity,
+  profilesUsingGuardrail,
+  type Entity,
   type Kind,
   type State,
 } from "./model";
@@ -185,5 +188,46 @@ it("activates Profiles on approval without technical testing or deployment", () 
     status: "SIGNED OFF",
     deployed: 2,
     runs: [],
+  });
+});
+
+describe("terminal lifecycle states", () => {
+  it("cancels an unsigned local Guardrail by User and rejects every later transition", () => {
+    let { state, id } = draft("Guardrail");
+    expect(() => transition(state, id, "cancel", "IT Admin")).toThrow();
+    state = transition(state, id, "cancel", "User", { reason: "No longer needed" });
+    expect(state.entities.find((e) => e.id === id)?.status).toBe("CANCELED");
+    expect(state.audit[0]?.action).toBe("cancel: No longer needed");
+    expect(() => transition(state, id, "cancel", "User")).toThrow();
+    expect(() => transition(state, id, "implement", "IT Admin", {
+      policies: ["control"],
+      config: emptyConfig(),
+    })).toThrow();
+  });
+  it("decommissions a signed-off Guardrail only through the approver and ends the lifecycle", () => {
+    let { state, id } = draft("Guardrail");
+    state = configure(state, id);
+    state = transition(state, id, "test-pass", "IT Admin", test);
+    state = transition(state, id, "request", "User");
+    state = transition(state, id, "approve", "User Admin");
+    expect(() => transition(state, id, "cancel", "User")).toThrow();
+    expect(() => transition(state, id, "decommission", "User")).toThrow();
+    state = transition(state, id, "decommission", "User Admin", { reason: "Retired" });
+    expect(state.entities.find((e) => e.id === id)?.status).toBe("DECOMMISSIONED");
+    expect(state.audit[0]?.action).toBe("decommission: Retired");
+    expect(() => transition(state, id, "decommission", "User Admin")).toThrow();
+    expect(() => transition(state, id, "deploy", "IT Admin")).toThrow();
+  });
+  it("counts only deployed Profile references and ignores terminal Profiles", () => {
+    const state = seed();
+    const guard = state.entities.find((e) => e.kind === "Guardrail")!;
+    const profile = state.entities.find((e) => e.kind === "Profile")!;
+    const withProfile = (patch: Partial<Entity>) => ({
+      ...state,
+      entities: state.entities.map((e) => e.id === profile.id ? { ...e, refs: [guard.id], ...patch } : e),
+    });
+    expect(profilesUsingGuardrail(withProfile({ deployed: 1, deployedRefs: [guard.id], status: "DRAFT" }), guard.id)).toHaveLength(1);
+    expect(profilesUsingGuardrail(withProfile({ deployed: null, deployedRefs: [], status: "DRAFT" }), guard.id)).toEqual([]);
+    expect(profilesUsingGuardrail(withProfile({ deployed: 1, deployedRefs: [guard.id], status: "DECOMMISSIONED" }), guard.id)).toEqual([]);
   });
 });

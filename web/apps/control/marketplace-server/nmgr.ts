@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { evaluationResults } from "./nmgr-evaluation-results";
-import { addEntity, editEntity, reviseEntity, transition, type Entity, type State, type Role } from "../src/features/nmgr/model";
+import { addEntity, editEntity, reviseEntity, transition, isTerminalStatus, type Entity, type State, type Role } from "../src/features/nmgr/model";
 import { commandSchema, caseSchema } from "./nmgr-contract";
 import { StoreError } from "./marketplace-db";
 import { DeploymentError, reportFailure } from "./diagnostics";
@@ -188,6 +188,7 @@ export class NmgrService {
       }
       if (e?.imported) fail(403, `This resource is managed in ${e.provider ?? "NeMo"}. Refresh to import its latest changes.`);
       const job = doc.jobs[id];
+      const terminalAction = cmd.type === "action" && (cmd.action === "cancel" || cmd.action === "decommission");
       let syncAfterSave = false;
       if (cmd.type === "advance" || cmd.type === "reconcile") {
         if (!job || (job.purpose === "draft-sync" ? actor.role !== "IT Admin" && (actor.role !== "User" || doc.authors[id] !== actor.id) : actor.role !== "IT Admin" || job.actor !== actor.id)) fail(403, "Only the author or Tech can recover draft sync; other operations require the initiating Tech account.");
@@ -212,10 +213,11 @@ export class NmgrService {
         doc.requests[requestKey] = fingerprint;
         await this.runJob(doc, e!, job, actor, remote, cmd.type === "reconcile", cmd.remoteId);
       } else {
-        if (e?.provider === "F5" && e.sourceInstanceId !== this.f5?.sourceId) fail(409, "F5 source instance changed or is unavailable. Restore the original F5 configuration.");
+        if (!terminalAction && e?.provider === "F5" && e.sourceInstanceId !== this.f5?.sourceId) fail(409, "F5 source instance changed or is unavailable. Restore the original F5 configuration.");
         const correcting = job?.purpose === "draft-sync" && job.status === "failed" && job.canCorrect && !job.inflight && (cmd.type === "edit" || cmd.type === "action" && cmd.action === "implement");
         const canQueue = cmd.type === "evaluate" && job?.status === "pending" && (job.purpose === "draft-sync" || !!job.dataset);
-        if (!canQueue && !correcting && job && (job.status === "pending" || job.status === "uncertain" || job.inflight || job.purpose === "draft-sync" && job.status !== "done")) fail(409, "Finish or reconcile the pending backend operation first.");
+        const blockedJob = job && (job.status === "pending" || job.status === "uncertain" || job.inflight || job.purpose === "draft-sync" && job.status !== "done");
+        if (!canQueue && !correcting && blockedJob && !(terminalAction && job && !job.inflight && job.status === "failed")) fail(409, "Finish or reconcile the pending backend operation first.");
         if (cmd.type !== "evaluate" && job && job.status !== "done" && doc.acceptance?.[id]) {
           for (const entry of doc.acceptance[id]!) {
             if (entry.runId || entry.failure) continue;
@@ -274,6 +276,18 @@ export class NmgrService {
             this.audit(doc, e!, actor, "evaluation requested");
           }
         } else if (cmd.type === "action") {
+          if (terminalAction) {
+            if (cmd.action === "cancel" && actor.role !== "User") fail(403, "Only a Control Unit User can cancel an unsigned request.");
+            if (cmd.action === "decommission" && actor.role !== "User Admin") fail(403, "Only a Control Unit Approver can decommission a signed-off or deployed record.");
+            if (isTerminalStatus(e!.status)) fail(409, "This record is already canceled or decommissioned.");
+            if (cmd.action === "cancel" && !["DRAFT", "TEST READY", "TEST FAILED", "TEST PASSED", "SIGNOFF REQUESTED"].includes(e!.status)) fail(409, "Cancel is only available before sign-off. Use Decommission after sign-off.");
+            if (cmd.action === "decommission" && !["SIGNED OFF", "DEPLOYED"].includes(e!.status)) fail(409, "Decommission is only available after sign-off. Use Cancel before sign-off.");
+            if (cmd.action === "decommission" && e!.kind === "Guardrail") {
+              const users = doc.state.entities.filter(profile => profile.kind === "Profile" && !isTerminalStatus(profile.status) &&
+                (profile.refs.includes(id) || profile.deployed !== null && profile.deployedRefs.includes(id)));
+              if (users.length) fail(409, `This Guardrail is still referenced by active Profile(s): ${users.map(profile => profile.name).join(", ")}. Remove those references before decommissioning.`);
+            }
+          }
           if (cmd.provider !== undefined && (actor.role !== "IT Admin" || cmd.action !== "implement" || e!.kind !== "Guardrail")) fail(403, "Only Tech can select the source provider during Guardrail implementation.");
           if (cmd.action === "implement" && e!.kind === "Guardrail") {
             if (actor.role !== "IT Admin") fail(403, "Only Tech can implement a Guardrail.");

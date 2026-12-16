@@ -158,17 +158,35 @@ it("lists known business versions from current state, snapshots, deployment, bin
   expect((await request("/profiles/hidden-record/versions")).status).toBe(404);
   expect((await request("/profiles/guard-one/versions")).status).toBe(404);
 });
-it("returns visible draft and deployed Profile references once per Profile", async () => {
+it("exposes Cancel and Decommission and hides terminal records from default lists", async () => {
+  const cancelled = await request("/guardrails/guard-two/cancel", "POST", { requestId: randomUUID(), expectedRevision: 4, reason: "duplicate" }, "user");
+  expect(cancelled.status).toBe(200);
+  expect((await cancelled.json()).item.status).toBe("CANCELED");
+  const listed = await (await request("/guardrails")).json();
+  expect(listed.items.map((item: { id: string }) => item.id)).toEqual(["guard-one"]);
+  const terminal = await (await request("/guardrails?status=CANCELED")).json();
+  expect(terminal.items.map((item: { id: string }) => item.id)).toEqual(["guard-two"]);
+  expect((await request("/guardrails/guard-two")).status).toBe(200);
+
+  storage.get(docKey()).state.entities[0].status = "SIGNED OFF";
+  const current = await (await request("/guardrails/guard-one")).json();
+  const retired = await request("/guardrails/guard-one/decommission", "POST", { requestId: randomUUID(), expectedRevision: current.revision, reason: "retired" }, "approver");
+  expect(retired.status).toBe(200);
+  expect((await retired.json()).item.status).toBe("DECOMMISSIONED");
+});
+it("returns only deployed Profile references once per Profile", async () => {
   const doc = storage.get(docKey());
   Object.assign(doc.state.entities[2], { refs: ["guard-one"], deployedRefs: ["guard-one"], deployed: 1 });
   doc.state.entities[3].refs = ["guard-one"];
   doc.state.entities.push({ ...entity("published-profile", "Profile"), deployed: 1, deployedRefs: ["guard-one"] });
+  doc.state.entities.push({ ...entity("draft-profile", "Profile"), refs: ["guard-one"], deployed: null, deployedRefs: [] });
   const guard = await (await request("/guardrails/guard-one")).json();
   expect(guard.usedByProfiles).toHaveLength(2);
   expect(guard.usedByProfiles).toEqual(expect.arrayContaining([
     expect.objectContaining({ id: "profile-one", draftReference: true, deployedReference: true }),
     expect.objectContaining({ id: "published-profile", draftReference: false, deployedReference: true }),
   ]));
+  expect(guard.usedByProfiles.some((usage: { id: string }) => usage.id === "draft-profile")).toBe(false);
   expect((await (await request("/guardrails/guard-two")).json()).usedByProfiles).toEqual([]);
   expect((await (await request("/profiles/profile-one")).json()).relatedGuardrails.map((g: { id: string }) => g.id)).toEqual(["guard-one"]);
 });

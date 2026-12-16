@@ -4,7 +4,7 @@ import { ProtectionSummary, percentage } from "./protection-summary";
 import { EnforcementList } from "./enforcement-list";
 import { LiveProfileMode } from "./live-profile-mode";
 import { useLiveDashboardRead } from "./use-live-dashboard-read";
-import { deployedEntity, type Entity, type State } from "./model";
+import { deployedEntity, isTerminalStatus, type Entity, type State } from "./model";
 import type { NmgrActor, NmgrBinding } from "../../../marketplace-server/nmgr";
 
 import type { dashboardTelemetry } from "../../../marketplace-server/nmgr-dashboard";
@@ -23,7 +23,7 @@ type DashboardProps = {
 export function LiveDashboard({ state, bindings, actor, headers, refresh, onCreate, onOpen }: DashboardProps) {
   const [unit, setUnit] = useState("All");
   const [expanded, setExpanded] = useState("");
-  const published = state.entities.filter(item => item.deployed != null).map(deployedEntity);
+  const published = state.entities.filter(item => item.deployed != null && !isTerminalStatus(item.status)).map(deployedEntity);
   const units = [...new Set([...state.entities.map(item => item.unit), ...published.map(item => item.unit)])].sort();
   const activeUnit = units.includes(unit) ? unit : "All";
   const visible = published.filter(item => activeUnit === "All" || item.unit === activeUnit);

@@ -7,6 +7,8 @@ const labels: Record<string, string> = {
   "SIGNOFF REQUESTED": "Sign-off requested",
   "SIGNED OFF": "Signed off",
   DEPLOYED: "Deployed",
+  CANCELED: "Canceled",
+  DECOMMISSIONED: "Decommissioned",
   PASSED: "Passed",
   FAILED: "Failed",
   CRITICAL: "Critical",
