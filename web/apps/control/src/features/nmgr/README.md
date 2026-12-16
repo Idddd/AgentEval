@@ -45,7 +45,7 @@ Hierarchy: a Profile references Guardrail IDs; each Guardrail contains Policies.
 
 Studio revisions and monitoring:
 
-- Test records are retained across edits, withdrawal and revisions, with version filtering and pagination. Historical passes never grant sign-off to an untested revision; existing records already deleted by older prototype code cannot be reconstructed.
+- Test records are retained across edits and revisions, with version filtering and pagination. Historical passes never grant sign-off to an untested revision; existing records already deleted by older prototype code cannot be reconstructed.
 - Modify opens a prefilled configuration form. Saving validates and creates the next revision atomically; cancellation does not create a revision. User edits business requirements; IT Admin edits Policies and the reused v0.2.17 scanner configuration form in Configure.
 - Revision snapshots preserve the deployed Guardrail configuration and scope while its next revision is edited. Profiles monitor deployed bindings, not draft refs.
 - Deployed Profile details include Monitoring: snapshot metrics, sortable Guardrail table, expandable activity, outcome filters and trace details. All traffic is deterministic synthetic data; dashboard and detection logs use the same source. Existing Normal / Pass all / Block all semantics are retained.

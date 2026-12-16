@@ -43,7 +43,6 @@ export const commandExamples = {
   request: example("User: request signoff", { type: "action", id: draft.id, action: "request" }),
   approve: example("User Admin: approve independently of author", { type: "action", id: draft.id, action: "approve" }),
   reject: example("User Admin: reject with reason", { type: "action", id: draft.id, action: "reject", reason: "Revise the policy" }),
-  withdraw: example("User: withdraw own request", { type: "action", id: draft.id, action: "withdraw" }),
   deploy: example("IT Admin: queue release of signed-off, tested revision", { type: "action", id: draft.id, action: "deploy" }),
   advance: example("Initiating Tech/authorized author: advance one pending job step", { type: "advance", id: draft.id }),
   reconcile: example("Recover a failed/uncertain operation before retrying", { type: "reconcile", id: draft.id }),

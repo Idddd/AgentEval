@@ -380,7 +380,6 @@ function LiveWorkspace({ demoRoles = false, role, independentEvaluation = false,
   const itemActions = item && !item.imported ? <div className="flex flex-wrap items-center gap-2 mt-4">
     {actor.role === "User" && (!pending || canCorrect) && ["DRAFT", "TEST READY", "TEST FAILED", "TEST PASSED"].includes(item.status) && <Button variant="outline" disabled={busy} onClick={() => setForm("edit")}>Edit requirements</Button>}
     {actor.role === "User" && !pending && item.status === "DEPLOYED" && <Button disabled={busy} onClick={() => setForm("revise")}>Create revision</Button>}
-    {actor.role === "User" && !pending && ["TEST READY", "TEST FAILED", "TEST PASSED", "SIGNOFF REQUESTED", "SIGNED OFF"].includes(item.status) && <Button variant="outline" disabled={busy} onClick={() => void action("withdraw")}>Withdraw</Button>}
     {actor.role === "IT Admin" && !pending && item.status === "SIGNED OFF" && <Button disabled={busy} onClick={() => void action("deploy")}>Release to {item.provider ?? "NeMo"}</Button>}
     {actor.role === "IT Admin" && item.kind === "Guardrail" && (!pending || canCorrect) && ["DRAFT", "TEST FAILED"].includes(item.status) && <Button disabled={busy} onClick={() => document.getElementById("nmgr-implementation")?.scrollIntoView({ behavior: "smooth", block: "start" })}>Configure</Button>}
     {(signoffInPlay || (actor.role === "User Admin" && item.status === "SIGNOFF REQUESTED")) && <div className="ml-auto flex flex-wrap items-center gap-2">

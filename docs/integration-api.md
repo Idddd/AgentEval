@@ -84,7 +84,7 @@ X-Marketplace-Connection: <connectionRevision>
 | `create` / `edit` / `revise` | User | 新建需求、编辑自己的需求、发起新业务版本 |
 | `action: implement` | IT Admin | 选择 NeMo/F5，保存实施配置并按需同步远端草稿 |
 | `evaluate` | IT Admin | 提交数据集与案例，排队真实评测 |
-| `action: request` / `withdraw` | 作者 User | 提交审批/撤回 |
+| `action: request` | 作者 User | 提交审批 |
 | `action: approve` / `reject` | User Admin | 独立审批/驳回 |
 | `action: deploy` | IT Admin | 发布已测试且已签署的版本 |
 | `advance` | 发起任务的 Tech，草稿同步也允许原作者 | 推进当前任务一步；使用新 UUID 和最新 revision |

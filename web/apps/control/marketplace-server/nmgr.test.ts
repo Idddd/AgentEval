@@ -96,7 +96,7 @@ describe("V2 authoritative workflow", () => {
     await expect(f.service.command(user, { ...input, requestId: crypto.randomUUID() }, f.remote)).rejects.toThrow(/ID is already used/);
     const other = { ...user, id: "other", unit: "RMG" };
     expect((await f.service.snapshot(other)).state.entities).toHaveLength(0);
-    await expect(command(f, other, { type: "action", id: draft.id, action: "withdraw" })).rejects.toThrow(/found/);
+    await expect(command(f, other, { type: "action", id: draft.id, action: "request" })).rejects.toThrow(/found/);
   });
   it("requires actual matching NeMo evidence before signoff and release", async () => {
     const f = fixture();

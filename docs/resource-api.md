@@ -61,7 +61,7 @@ F5 真实目录导入新增 `POST /api/nmgr/v1/integrations/f5/imports`（请求
 | 提交审批 | `POST /guardrails/{id}/approval-requests`、`POST /profiles/{id}/approval-requests` | 原作者提交；Profile 引用版本校验保持不变 |
 | Sign-Off 列表 | `GET /approval-requests?kind=Profile` 或 `kind=Guardrail` | 当前待审批资源；默认只返回 SIGNOFF REQUESTED |
 | 审批上下文 | `GET /approval-requests/{id}` | 当前资源版本和业务状态，不是历史审批单快照 |
-| 批准 / 拒绝 / 撤回 | `POST /approval-requests/{id}/approve`、`/reject`、`/withdraw` | 拒绝须填 reason；原有独立审批人校验不变 |
+| 批准 / 拒绝 | `POST /approval-requests/{id}/approve`、`/reject` | 拒绝须填 reason；原有独立审批人校验不变 |
 | Deployment 列表 | `GET /deployments?kind=Profile` 或 `kind=Guardrail` | 当前 SIGNED OFF 和曾经发布的资源；结合 jobs 判断发布中/失败 |
 | 发布上下文 | `GET /deployments/{id}` | 当前实体、job、binding；不是不可变的部署历史记录 |
 | 发起发布 | `POST /guardrails/{id}/deployments`、`POST /profiles/{id}/deployments` | Tech 操作，保持审批和评测前置校验 |

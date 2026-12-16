@@ -14,7 +14,7 @@ const envelope = { requestId: z.string().uuid(), expectedRevision: z.number().in
 export const commandSchema = z.discriminatedUnion("type", [
   z.object({ ...envelope, expectedRevision: envelope.expectedRevision.optional(), type: z.literal("create"), draft: draftSchema }).strict(),
   z.object({ ...envelope, type: z.enum(["edit", "revise"]), draft: draftSchema }).strict(),
-  z.object({ ...envelope, type: z.literal("action"), id: z.string(), action: z.enum(["implement", "request", "approve", "reject", "withdraw", "deploy"]), reason: z.string().max(2000).optional(), config: unifiedConfigSchema.strict().optional(), provider: z.enum(["NeMo", "F5"]).optional() }).strict(),
+  z.object({ ...envelope, type: z.literal("action"), id: z.string(), action: z.enum(["implement", "request", "approve", "reject", "deploy"]), reason: z.string().max(2000).optional(), config: unifiedConfigSchema.strict().optional(), provider: z.enum(["NeMo", "F5"]).optional() }).strict(),
   z.object({ ...envelope, type: z.literal("evaluate"), id: z.string(), dataset: z.string().min(1).max(160), cases: z.array(caseSchema).max(500) }).strict(),
   z.object({ ...envelope, type: z.enum(["advance", "reconcile"]), id: z.string(), remoteId: z.string().uuid().optional() }).strict(),
 ]);

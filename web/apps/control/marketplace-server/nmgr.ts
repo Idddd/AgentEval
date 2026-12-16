@@ -284,10 +284,10 @@ export class NmgrService {
             e!.provider = provider;
             if (provider === "F5") e!.sourceInstanceId = this.f5!.sourceId;
           }
-          if (["request", "withdraw"].includes(cmd.action) && doc.authors[id] !== actor.id) fail(403, "Only the original author can submit or withdraw this request.");
+          if (cmd.action === "request" && doc.authors[id] !== actor.id) fail(403, "Only the original author can submit this request.");
           if (cmd.action === "approve" && [doc.authors[id], doc.requestors[id]].includes(actor.id)) fail(403, "An independent approver is required.");
           if (cmd.action === "deploy") {
-            if (job?.status === "failed") fail(409, "Reconcile this release or withdraw and create a new revision before starting another release.");
+            if (job?.status === "failed") fail(409, "Reconcile this release or create a new revision before starting another release.");
             if (actor.role !== "IT Admin" || e!.status !== "SIGNED OFF") fail(403, "Deployment requires Tech and an approved revision.");
             if (e!.kind === "Guardrail") {
               const binding = doc.bindings[keyFor(e!)], run = e!.runs[0];
@@ -319,7 +319,7 @@ export class NmgrService {
             // compile, frozen-version tests and release, performed by Tech.
             if (e.kind === "Profile" && cmd.action === "approve") Object.assign(e, previous);
             if (cmd.action === "request") doc.requestors[id] = actor.id;
-            if (["implement", "withdraw", "reject"].includes(cmd.action)) delete doc.jobs[id];
+            if (["implement", "reject"].includes(cmd.action)) delete doc.jobs[id];
             if (e.provider !== "F5" && (cmd.action === "implement" || e.kind === "Profile" && cmd.action === "request")) { this.queueDraftSync(doc, e, actor, e.kind === "Profile"); syncAfterSave = true; }
           }
         }
@@ -436,7 +436,7 @@ export class NmgrService {
     catch (error) { fail(422, error instanceof Error ? error.message : "Invalid profile bindings."); }
     if (pinned) {
       const saved = doc.bindings[keyFor(e)]?.publishedRefs;
-      if (!saved || e.refs.some(id => !saved[id]?.policyVersion)) fail(409, "Approved policy versions are missing. Withdraw and request approval again.");
+      if (!saved || e.refs.some(id => !saved[id]?.policyVersion)) fail(409, "Approved policy versions are missing. Create a new revision and request approval again.");
       if (e.provider === "F5" && (doc.bindings[keyFor(e)]?.f5?.sourceId !== this.f5!.sourceId || e.refs.some(id => !saved[id]?.f5))) fail(409, "F5 source instance changed or approved Scanner versions are missing.");
       return e.refs.map(id => saved[id]!);
     }

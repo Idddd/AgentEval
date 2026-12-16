@@ -40,7 +40,9 @@ it.each(["NeMo", "F5"] as const)("lets Tech assign %s during implementation and 
   expect(s.state.entities[0]).toMatchObject({ sourcePending: false, provider, status: "TEST READY" });
   if (provider === "NeMo") expect(f.nemo.request).toHaveBeenCalled();
   else { expect(f.nemo.request).not.toHaveBeenCalled(); expect(s.state.entities[0]?.sourceInstanceId).toBe("f5-uat"); }
-  await f.command(user, { type: "action", id: draft.id, action: "withdraw" });
+  const doc = (await f.db.readDocument<NmgrDocument>())!;
+  Object.assign(doc.state.entities[0]!, { status: "DRAFT" });
+  await f.db.writeDocument("nmgr:source-test", doc);
   await expect(f.command(tech, { type: "action", id: draft.id, action: "implement", provider: provider === "F5" ? "NeMo" : "F5", config })).rejects.toThrow(/source.*cannot change/i);
 });
 it("rejects unavailable F5 without silently routing to NeMo", async () => {

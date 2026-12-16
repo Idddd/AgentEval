@@ -63,7 +63,7 @@ export const commandFields = {
   ...fields(forms, { draft: "Editable business fields for create, edit or the next revision." }),
   ...under("draft", draftFields),
   id: field("Marketplace ID of the Guardrail or Profile affected by the legacy command.", "Selected resource in the current detail, approval or job panel."),
-  action: field("Workflow transition: implement, request, approve, reject, withdraw, or deploy.", "Button action on the selected resource; render it only where the current workflow and role allow it."),
+  action: field("Workflow transition: implement, request, approve, reject, or deploy.", "Button action on the selected resource; render it only where the current workflow and role allow it."),
   provider: field("NeMo or F5 implementation source. Provider selection is fixed once assigned.", `${implementation} Source selector.`),
   config: field("Executable scanner configuration supplied when saving implementation.", implementation),
   ...under("config", configFields),

@@ -60,7 +60,7 @@ restRoutes.push(
   { method: "POST", path: "/integrations/nemo/imports", operationId: "importNemoResources", tag: "Integrations", mode: "import", body: noQuery, response: "ImportResult", summary: "Discover NeMo resources and atomically import bindings (synchronous)" },
   { method: "POST", path: "/integrations/f5/imports", operationId: "importF5Resources", tag: "Integrations", mode: "import", body: noQuery, response: "ImportResult", summary: "Import F5 Scanners, versions, Projects and exact bindings (synchronous)" },
 );
-for (const action of ["approve", "reject", "withdraw"])
+for (const action of ["approve", "reject"])
   restRoutes.push({ method: "POST", path: `/approval-requests/{id}/${action}`, operationId: `${action}ApprovalRequest`, tag: "Approvals", mode: "command", action, body: action === "reject" ? rejectBody : actionBody, response: "ResourceMutation", summary: `${action} the resource's current approval request` });
 for (const action of ["advance", "reconcile"])
   restRoutes.push({ method: "POST", path: `/jobs/{id}/${action}`, operationId: `${action}ResourceJob`, tag: "Jobs", mode: "command", action, body: action === "reconcile" ? reconcileBody : actionBody, response: "ResourceMutation", summary: `${action} the current job; preserve request ID on identical retries` });

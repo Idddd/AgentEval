@@ -106,7 +106,6 @@ export type Audit = {
 export type State = { entities: Entity[]; audit: Audit[] };
 export type Action =
   | "implement"
-  | "withdraw"
   | "test-pass"
   | "test-fail"
   | "request"
@@ -163,17 +162,6 @@ export function allowed(e: Entity, action: Action, role: Role): boolean {
         e.kind === "Guardrail" &&
         role === "IT Admin" &&
         e.status === "SIGNED OFF"
-      );
-    case "withdraw":
-      return (
-        role === "User" &&
-        [
-          "TEST READY",
-          "TEST FAILED",
-          "TEST PASSED",
-          "SIGNOFF REQUESTED",
-          "SIGNED OFF",
-        ].includes(e.status)
       );
     case "revise":
       return (
@@ -237,11 +225,6 @@ export function transition(
     if (e.kind === "Guardrail") e.policies = options.policies!;
     e.configurationRevision = (e.configurationRevision ?? 0) + 1;
     e.status = "TEST READY";
-  }
-  if (action === "withdraw") {
-    e.status = "DRAFT";
-    e.configurationRevision = (e.configurationRevision ?? 0) + 1;
-    delete e.signedBy;
   }
   if (action === "test-pass" || action === "test-fail") {
     if (!options.dataset || !options.cases)
@@ -390,7 +373,7 @@ export function editEntity(state: State, item: Entity, role: Role): State {
       current.status,
     )
   )
-    throw new Error("Withdraw this revision before editing.");
+    throw new Error("Create a new revision before editing.");
 
   const validated = addEntity(
     { ...state, entities: state.entities.filter((e) => e.id !== item.id) },

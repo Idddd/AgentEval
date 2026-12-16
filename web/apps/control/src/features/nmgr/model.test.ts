@@ -80,7 +80,7 @@ describe.each(["Guardrail"] as Kind[])("%s role workflow", (kind) => {
       signedBy: "User Admin",
     });
   });
-  it.each(["edit", "withdraw", "reject", "reconfigure"])(
+  it.each(["edit", "reject", "reconfigure"])(
     "invalidates technical evidence after %s while retaining history",
     (action) => {
       let { state, id } = draft(kind);
@@ -95,8 +95,6 @@ describe.each(["Guardrail"] as Kind[])("%s role workflow", (kind) => {
           },
           "User",
         );
-      if (action === "withdraw")
-        state = transition(state, id, "withdraw", "User");
       if (action === "reject") {
         state = transition(state, id, "request", "User");
         state = transition(state, id, "reject", "User Admin", {
@@ -107,7 +105,7 @@ describe.each(["Guardrail"] as Kind[])("%s role workflow", (kind) => {
         state = transition(state, id, "test-fail", "IT Admin", test);
         state = configure(state, id);
       }
-      if (["edit", "withdraw"].includes(action)) state = configure(state, id);
+      if (action === "edit") state = configure(state, id);
       expect(
         state.entities.find((e) => e.id === id)!.runs.length,
       ).toBeGreaterThan(1);
