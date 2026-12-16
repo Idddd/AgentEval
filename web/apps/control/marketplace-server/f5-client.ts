@@ -9,18 +9,29 @@ import type { UnifiedConfig } from "../src/features/business-demo/evaluation";
 export type F5Configuration = { base: string; token: string; sourceId: string; adminIds: string[] };
 export interface F5Remote { sourceId: string; adminIds: string[]; request(path: string, method?: string, body?: unknown): Promise<any> }
 export type F5ScannerRef = { id: string; version: string; direction: "request" | "response" | "both"; enabled: true; blocking: true; mode: "block" };
+/** Accept the F5 UI origin or the documented /backend/v1 API base; return one canonical API base. */
+export function normalizeF5Base(raw: string): string | undefined {
+  try {
+    const url = new URL(raw.trim());
+    if (url.username || url.password || url.search || url.hash) return undefined;
+    const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+    if (!(url.protocol === "https:" || url.protocol === "http:" && local)) return undefined;
+    const path = url.pathname.replace(/\/+$/, "");
+    if (path !== "" && !path.endsWith("/backend/v1")) return undefined;
+    url.pathname = path === "" ? "/backend/v1" : path;
+    return url.toString().replace(/\/+$/, "");
+  } catch { return undefined; }
+}
 export function f5Configuration(env: NodeJS.ProcessEnv): F5Configuration | undefined {
   if (!env.F5_API_URL && !env.F5_API_TOKEN && !env.F5_API_TOKEN_FILE && env.MARKETPLACE_F5_ENABLED !== "true") return undefined;
   try {
-    const url = new URL(env.F5_API_URL ?? "");
-    if (url.username || url.password || url.search || url.hash || !url.pathname.replace(/\/$/, "").endsWith("/backend/v1") ||
-      !(url.protocol === "https:" || url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))) throw new Error();
+    const base = normalizeF5Base(env.F5_API_URL ?? "");
+    if (!base) throw new Error();
     const token = (env.F5_API_TOKEN_FILE ? readFileSync(env.F5_API_TOKEN_FILE, "utf8") : env.F5_API_TOKEN ?? "").trim();
     if (!token || /\s/.test(token)) throw new Error();
-    const base = url.toString().replace(/\/$/, "");
     const adminIds = (env.F5_PROJECT_ADMIN_IDS ?? "").split(",").map(x => x.trim()).filter(Boolean);
     return { base, token, adminIds, sourceId: createHash("sha256").update(base).digest("hex").slice(0, 16) };
-  } catch { throw new DeploymentError("f5", "f5_config_invalid", "F5 configuration requires an HTTPS /backend/v1 URL and a server token. Check F5_API_URL and F5_API_TOKEN_FILE or F5_API_TOKEN."); }
+  } catch { throw new DeploymentError("f5", "f5_config_invalid", "F5 configuration requires an HTTPS F5 URL (the /backend/v1 API base is added when omitted) and a server token. Check F5_API_URL and F5_API_TOKEN_FILE or F5_API_TOKEN."); }
 }
 export function createF5Client(config: F5Configuration, fetcher: typeof fetch = fetch): F5Remote {
   return { sourceId: config.sourceId, adminIds: config.adminIds, async request(path, method = "GET", body) {
@@ -59,7 +70,12 @@ export function scannerBody(name: string, config: UnifiedConfig) {
 }
 export function mergeProjectConfig(original: Record<string, any>, refs: F5ScannerRef[]) {
   const existing = z.array(z.object({ id: z.string() }).passthrough()).parse(original.scanners ?? []);
-  return { ...original, scanners: [...existing.map(old => ({ ...old, ...refs.find(ref => ref.id === old.id) })), ...refs.filter(ref => !existing.some(old => old.id === ref.id))] };
+  // The scanner itself owns its direction. Project config rows accept only these fields in observed F5 responses.
+  const projectRef = ({ id, version, enabled, blocking, mode }: F5ScannerRef) => ({ id, version, enabled, blocking, mode });
+  return { ...original, scanners: [
+    ...existing.map(old => { const ref = refs.find(value => value.id === old.id); return ref ? { ...old, ...projectRef(ref) } : old; }),
+    ...refs.filter(ref => !existing.some(old => old.id === ref.id)).map(projectRef),
+  ] };
 }
 export function scanEvidence(raw: any, scannerId: string, version: string, phase: "input" | "output", expected: "allow" | "block", caseId: string) {
   const direction = phase === "input" ? "request" : "response";

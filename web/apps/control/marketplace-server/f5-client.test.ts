@@ -6,10 +6,13 @@ const version = "01982c91-c665-7082-a8b8-b400bac9ec4d";
 describe("F5 documented contract", () => {
   it("keeps F5 optional but refuses incomplete or unsafe enabled configuration", () => {
     expect(f5Configuration({})).toBeUndefined();
-    for (const url of ["https://f5.local/backend/v1?token=x", "https://u:p@f5.local/backend/v1", "https://f5.local", "http://f5.local/backend/v1"]) {
+    for (const url of ["https://f5.local/backend/v1?token=x", "https://u:p@f5.local/backend/v1", "http://f5.local/backend/v1"]) {
       expect(() => f5Configuration({ F5_API_URL: url, F5_API_TOKEN: "private" })).toThrow();
     }
     expect(() => f5Configuration({ F5_API_URL: "https://f5.local/backend/v1" })).toThrow();
+    expect(f5Configuration({ F5_API_URL: "https://f5.local", F5_API_TOKEN: "private" })!.base).toBe("https://f5.local/backend/v1");
+    expect(f5Configuration({ F5_API_URL: "https://moderator-base-ui.apps.ocpgpu.uat.dbs.com", F5_API_TOKEN: "private" })!.base)
+      .toBe("https://moderator-base-ui.apps.ocpgpu.uat.dbs.com/backend/v1");
   });
   it("sends only server credentials and never follows redirects or exposes upstream secrets", async () => {
     const config = f5Configuration({ F5_API_URL: "https://f5.local/backend/v1/", F5_API_TOKEN: "private" })!;
@@ -39,7 +42,7 @@ describe("F5 documented contract", () => {
   it("preserves unrelated Project fields while updating exact scanner versions", () => {
     const original = { id: "cfg", providers: [{ id: "provider" }], packages: [{ id: "package" }], scanners: [{ id: scannerId, version: "old", flagMessage: "Keep" }, { id: "other", enabled: false }] };
     expect(mergeProjectConfig(original, [{ id: scannerId, version, enabled: true, blocking: true, mode: "block", direction: "request" }])).toEqual({ ...original,
-      scanners: [{ id: scannerId, version, enabled: true, blocking: true, mode: "block", direction: "request", flagMessage: "Keep" }, { id: "other", enabled: false }],
+      scanners: [{ id: scannerId, version, enabled: true, blocking: true, mode: "block", flagMessage: "Keep" }, { id: "other", enabled: false }],
     });
   });
   it("requires a real result for the exact scanner version and direction", () => {

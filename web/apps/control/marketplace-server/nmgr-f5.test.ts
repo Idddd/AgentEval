@@ -72,7 +72,11 @@ describe("V2 F5 lifecycle", () => {
     const b = complete.bindings["f5-profile@1"]!;
     const project = f.projects.get(b.f5!.projectId!);
     const scanner = [...f.scanners.values()][0];
-    expect(project.config.scanners).toEqual([{ id: scanner.id, version: scanner.versionMeta.id, direction: "request", enabled: true, blocking: true, mode: "block" }]);
+    expect(project.config.scanners).toEqual([{ id: scanner.id, version: scanner.versionMeta.id, enabled: true, blocking: true, mode: "block" }]);
+    expect(scanner.name).toBe("F5 Control");
+    expect(project.name).toBe("F5 Control");
+    expect(project.friendlyId).toBe("mp-f5-profile-v1");
+    expect([...f.projects.values()].some(p => p.name === "F5 Control (Marketplace check)" && /^mp-f5-control-v1-[a-z0-9]+$/.test(p.friendlyId))).toBe(true);
     expect(scanner.availability.global).toBe(false);
     expect(scanner.availability.projectIds).toContain(project.id);
     expect(f.calls.some(c => c.method === "DELETE")).toBe(false);

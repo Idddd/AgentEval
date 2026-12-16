@@ -30,7 +30,7 @@ const connectionSettings = {
   ...fields(`${connections} F5 connection.`, {
     f5Tls: "F5 certificate verification. Shared V3 defaults to skip. Choose verify to require a trusted certificate.",
     f5Mode: "Enable or disable F5 as a provider.",
-    f5Url: "F5 API base URL. Supply a fresh F5 API Token if this destination changes.",
+    f5Url: "F5 API base URL. Supply the origin or the /backend/v1 base; Marketplace normalizes the API base. Supply a fresh F5 API Token if this destination changes.",
     f5Token: "API Token for F5 integration. Use a masked input.",
     f5AdminIds: "Comma-separated F5 user IDs for Project administrators when required by F5.",
   }),

@@ -77,7 +77,7 @@ const fields: Array<{ key: Field; label: string; hint: string }> = [
   {
     key: "f5Url",
     label: "F5 URL",
-    hint: "HTTPS URL ending in /backend/v1. Re-enter token if changed.",
+    hint: "HTTPS F5 URL (origin is enough; /backend/v1 is added automatically). Re-enter token if changed.",
   },
   {
     key: "f5Token",

@@ -39,3 +39,11 @@ it("redacts database credentials and query values; exposes no malformed URL or s
   for (const secret of ["private-password", "private-schema", "separate-password", "private-query", "tiny"]) expect(JSON.stringify(result)).not.toContain(secret);
   expect(inspect({ GUARD_API_URL: "not-a-url-with-secret" }).nemoUrl?.effective).toMatchObject({ status: "invalid", preview: "" });
 });
+
+it("normalizes the F5 origin to the documented /backend/v1 API base", () => {
+  const result = inspect({ F5_API_URL: "https://moderator-base-ui.apps.ocpgpu.uat.dbs.com" });
+  expect(result.f5Url?.effective).toMatchObject({
+    status: "loaded",
+    preview: "https://moderator-base-ui.apps.ocpgpu.uat.dbs.com/backend/v1",
+  });
+});

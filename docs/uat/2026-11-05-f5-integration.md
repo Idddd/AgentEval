@@ -6,7 +6,7 @@
 
 - V3 使用 `MARKETPLACE_DATA_MODE=live`、`MARKETPLACE_CRUD_ONLY=false`。不要启用历史 `MARKETPLACE_F5_MOCK`。
 - 手动打开 `/v3/guardrails#connection`，启用 F5，填写以 `/backend/v1` 结尾的 HTTPS API URL 和服务端 Bearer Token。先测试地址，再测试 Token，最后保存。地址测试接受 JSON 401 作为可达证据；Token 测试必须返回符合官方结构的 `scanners` 列表。测试成功只证明连接和读取权限，写入权限在相应业务操作中验证。
-- 或由部署配置提供 `MARKETPLACE_F5_ENABLED=true`、`F5_API_URL`、`F5_API_TOKEN_FILE`（优先）/`F5_API_TOKEN`，以及可选 `F5_PROJECT_ADMIN_IDS`（逗号分隔）。私有 CA 可使用配置页可信 CA 或部署 `NODE_EXTRA_CA_CERTS`。F5 始终校验证书，NeMo 的演示 TLS 选项不会降低 F5 校验。
+- 或由部署配置提供 `MARKETPLACE_F5_ENABLED=true`、`F5_API_URL`（origin 或 `/backend/v1` 均可，origin 会自动补全）、`F5_API_TOKEN_FILE`（优先）/`F5_API_TOKEN`，以及可选 `F5_PROJECT_ADMIN_IDS`（逗号分隔）。私有 CA 可使用配置页可信 CA 或部署 `NODE_EXTRA_CA_CERTS`。F5 始终校验证书，NeMo 的演示 TLS 选项不会降低 F5 校验。
 - F5 Token 应具有目标实例中创建/读取 Scanner、管理版本/访问范围、创建/配置 Project、执行 Scan 的权限。仅具备读取权限时，UI 会在写入时显示 HTTP 403 和 Reference。
 - 更换 F5 地址必须提供该地址的新 Token。保存失败保留原连接；可以禁用可选 F5 后先连接 NeMo。服务凭据不会发送到浏览器或日志。
 

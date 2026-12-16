@@ -8,32 +8,38 @@ import type { NmgrBinding, NmgrJob } from "./nmgr";
 
 export type F5Binding = { sourceId: string; scannerId?: string; scannerName?: string; versionId?: string; projectId?: string };
 export type F5Case = { input: string; expected: "allow" | "block"; phase: "input" | "output" };
-export type F5Work = { name: string; scanner?: ReturnType<typeof scannerBody>; refs: F5ScannerRef[]; cases: F5Case[]; results: ReturnType<typeof scanEvidence>[]; accessIndex: number };
+export type F5Work = { name: string; friendlyId?: string; scanner?: ReturnType<typeof scannerBody>; refs: F5ScannerRef[]; cases: F5Case[]; results: ReturnType<typeof scanEvidence>[]; accessIndex: number };
 const uuid = z.string().uuid();
 const requireMatch = (ok: unknown, message: string) => { if (!ok) throw new DeploymentError("f5", "f5_binding_conflict", message, undefined, 409); };
+/** F5 friendlyId accepts letters, numbers and dashes only. Keep the human name in `name`. */
+export const f5ProjectFriendlyId = (e: Entity, suffix?: string) => `mp-${e.id}-v${e.version}${suffix ? `-${suffix.replace(/[^a-zA-Z0-9]/g, "").slice(0, 12)}` : ""}`;
+const configType = (value: unknown) => value === "genai" ? "custom" : value;
 export function f5Evaluation(e: Entity, cases: F5Case[], sourceId: string, requestId: string) {
   const directions = e.config!.direction === "both" ? ["input", "output"] : [e.config!.direction === "request" ? "input" : "output"];
   if (!cases.length || cases.some(c => !directions.includes(c.phase)) || directions.some(d => !cases.some(c => c.phase === d && c.expected === "block"))) throw new StoreError(422, "F5 evaluation requires a blocking case for every configured direction and cases only in those directions.");
-  const name = `mp-${requestId}`;
-  return { binding: { f5: { sourceId, scannerName: name } } satisfies NmgrBinding,
-    work: { name, scanner: scannerBody(name, e.config!), refs: [], cases, results: [], accessIndex: 0 } satisfies F5Work };
+  const scannerName = e.name;
+  const projectName = `${e.name} (Marketplace check)`;
+  return { binding: { f5: { sourceId, scannerName } } satisfies NmgrBinding,
+    work: { name: projectName, friendlyId: f5ProjectFriendlyId(e, requestId), scanner: scannerBody(scannerName, e.config!), refs: [], cases, results: [], accessIndex: 0 } satisfies F5Work };
 }
 async function readScanner(remote: F5Remote, b: F5Binding, e: Entity, published = false) {
   const scanner = (await remote.request(`/scanners/${uuid.parse(b.scannerId)}${b.versionId ? `?version=${uuid.parse(b.versionId)}` : ""}`)).scanner;
   const expected = scannerBody(b.scannerName!, e.config!);
   requireMatch(scanner?.id === b.scannerId && scanner.name === expected.name && scanner.direction === expected.direction &&
-    Object.entries(expected.config).every(([key, value]) => isDeepStrictEqual(scanner.config?.[key], value)), "F5 Scanner content changed or does not match this evaluation.");
+    Object.entries(expected.config).every(([key, value]) => isDeepStrictEqual(key === "type" ? configType(value) : value, key === "type" ? configType(scanner.config?.[key]) : scanner.config?.[key])), "F5 Scanner content changed or does not match this evaluation.");
   const versionId = uuid.parse(scanner.versionMeta?.id);
-  requireMatch((!b.versionId || b.versionId === versionId) && scanner.versionMeta.name === expected.version.name && (!published || scanner.versionMeta.published === true), "F5 Scanner version is missing, changed or not published.");
+  // F5 may normalize a supplied version label; the immutable version ID is the binding identity.
+  requireMatch((!b.versionId || b.versionId === versionId) && (!published || scanner.versionMeta.published === true), "F5 Scanner version is missing, changed or not published.");
   return { scanner, versionId };
 }
 function matchingProject(project: any, id: string, work: F5Work) {
-  requireMatch(project?.id === id && project.name === work.name && project.friendlyId === work.name && project.type === "app" && project.config && typeof project.config === "object", "F5 Project identity does not match this operation.");
+  requireMatch(project?.id === id && project.name === work.name && project.type === "app" && project.config && typeof project.config === "object", "F5 Project identity does not match this operation.");
 }
 function matchingRefs(project: any, refs: F5ScannerRef[]) {
   requireMatch(Array.isArray(project.config?.scanners) && refs.every(ref => {
     const rows = project.config.scanners.filter((r: any) => r.id === ref.id);
-    return rows.length === 1 && Object.entries(ref).every(([key, value]) => rows[0][key] === value);
+    const expected: Array<[string, unknown]> = [["version", ref.version], ["enabled", ref.enabled], ["blocking", ref.blocking], ["mode", ref.mode]];
+    return rows.length === 1 && expected.every(([key, value]) => rows[0][key] === value);
   }), "F5 Project did not retain the exact approved Scanner versions and settings.");
 }
 
@@ -62,7 +68,8 @@ export async function f5Step(e: Entity, binding: NmgrBinding, job: NmgrJob, remo
       const id = uuid.parse(remoteId), project = (await remote.request(`/projects/${id}`)).project;
       matchingProject(project, id, work); b.projectId = id;
     } else {
-      b.projectId = uuid.parse((await remote.request("/projects", "POST", { name: work.name, friendlyId: work.name, type: "app", deploymentStatus: "draft", config: { scanners: [], providers: [], packages: [] }, ...(remote.adminIds.length ? { adminIds: remote.adminIds } : {}) })).id);
+      const friendlyId = work.friendlyId ?? work.name.replace(/[^a-zA-Z0-9-]/g, "-");
+      b.projectId = uuid.parse((await remote.request("/projects", "POST", { name: work.name, friendlyId, type: "app", deploymentStatus: "draft", adminIds: remote.adminIds, memberIds: [], config: { scanners: [], providers: [], packages: [] } })).id);
     }
     move("f5-project-access");
   } else if (job.phase === "f5-project-access") {
@@ -98,7 +105,7 @@ export async function f5Step(e: Entity, binding: NmgrBinding, job: NmgrJob, remo
     work.results.push(scanEvidence(result, b.scannerId!, b.versionId!, test.phase, test.expected, `case-${index + 1}`));
     if (work.results.length === work.cases.length) {
       const passed = work.results.every(r => r.passed), end = new Date().toISOString();
-      e.runs = [{ id: work.name, version: e.version, configurationRevision: e.configurationRevision ?? 0, base: e.deployed, dataset: job.dataset!, passed, start: job.started, end, cases: work.results.length, tester: "IT Admin", evidence: { source: "F5", status: passed ? "passed" : "failed", results: work.results, failureReason: null } }, ...e.runs];
+      e.runs = [{ id: job.evaluationId ?? work.name, version: e.version, configurationRevision: e.configurationRevision ?? 0, base: e.deployed, dataset: job.dataset!, passed, start: job.started, end, cases: work.results.length, tester: "IT Admin", evidence: { source: "F5", status: passed ? "passed" : "failed", results: work.results, failureReason: null } }, ...e.runs];
       e.status = passed ? "TEST PASSED" : "TEST FAILED"; job.status = "done";
     }
   } else if (job.phase === "f5-scanner-publish") {

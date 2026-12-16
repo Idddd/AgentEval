@@ -2,6 +2,7 @@ import { readFileSync, statSync } from "node:fs";
 import type { ConnectionValue, ConnectionValues } from "../src/features/nmgr/connection-values";
 import type { ConnectionSettings } from "./nmgr-connection-config";
 import { evaluationApiBase } from "./evaluation-connection";
+import { normalizeF5Base } from "./f5-client";
 
 type Kind = "token" | "password" | "url" | "database" | "text";
 const definitions: Array<[string, string, Kind, string?]> = [
@@ -57,8 +58,13 @@ function inspect(env: NodeJS.ProcessEnv, key: string, kind: Kind, fileKey?: stri
       const url = new URL(value);
       if (kind === "url") {
         if (key === "MARKETPLACE_EVALUATION_URL") return { ...result, preview: evaluationApiBase(value) };
-        const suffix = key === "F5_API_URL" ? "/backend/v1" : "/api/v1";
-        if (!/^https?:$/.test(url.protocol) || url.username || url.password || url.search || url.hash || !url.pathname.replace(/\/$/, "").endsWith(suffix) || key === "F5_API_URL" && url.protocol === "http:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) throw new Error();
+        if (key === "F5_API_URL") {
+          const normalized = normalizeF5Base(value);
+          if (!normalized) throw new Error();
+          return { ...result, preview: normalized };
+        }
+        const suffix = "/api/v1";
+        if (!/^https?:$/.test(url.protocol) || url.username || url.password || url.search || url.hash || !url.pathname.replace(/\/$/, "").endsWith(suffix)) throw new Error();
         result.preview = url.toString();
       } else {
         if (!["postgres:", "postgresql:", "mysql:", "mariadb:"].includes(url.protocol) || !url.hostname) throw new Error();

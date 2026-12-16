@@ -4,7 +4,7 @@
 
 ## 接入和页面
 
-配置服务端 `F5_API_URL=https://<host>/backend/v1` 和 `F5_API_TOKEN_FILE`（或 `F5_API_TOKEN`）。使用现有连接配置页或运行环境；Token 只保留在服务端。连接探测成功仅表示 Scanner 列表可读，完整导入还需要读取 Scanner 详情、版本和 Project 列表/详情的权限。
+配置服务端 `F5_API_URL=https://<host>`（也可继续使用 `https://<host>/backend/v1`；未带路径时会自动补 `/backend/v1`）和 `F5_API_TOKEN_FILE`（或 `F5_API_TOKEN`）。使用现有连接配置页或运行环境；Token 只保留在服务端。连接探测成功仅表示 Scanner 列表可读，完整导入还需要读取 Scanner 详情、版本和 Project 列表/详情的权限。
 
 V3 加载工作区后，F5 导入独立在后台执行；“Refresh backend status”会重新导入。F5 请求不占用页面操作锁，NeMo 列表、创建与工作流仍走原来的服务。F5 导入失败显示独立错误，保留最后一次完整数据；真实空列表保持为空。页面读取仍需现有 Marketplace 身份验证。
 

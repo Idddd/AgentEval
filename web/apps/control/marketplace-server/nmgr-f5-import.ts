@@ -9,7 +9,7 @@ import type { NmgrActor, NmgrBinding, NmgrDocument } from "./nmgr";
 const id = z.string().min(1).max(512);
 const row = z.object({ id });
 const version = z.object({ id, name: z.string(), published: z.boolean(), description: z.string().optional(), createdAt: z.string().optional(), direction: z.string().optional() });
-const scanner = z.object({ id, name: z.string(), description: z.string().optional(), direction: z.string(), versionMeta: version });
+const scanner = z.object({ id, name: z.string(), description: z.string().optional(), direction: z.string().optional(), versionMeta: version });
 const scannerRef = z.object({ id, version: id.optional(), direction: z.string().optional(), enabled: z.boolean().optional(), blocking: z.boolean().optional(), mode: z.string().optional(), force: z.boolean().optional() });
 const project = z.object({ id, name: z.string(), description: z.string().optional(), deploymentStatus: z.string().optional(), config: z.object({ scanners: z.array(scannerRef), packages: z.array(z.object({ id, version: id.optional(), enabled: z.boolean().optional() })).optional() }) });
 type Resource = { kind: Entity["kind"]; id: string; name: string; description: string; info: F5CatalogInfo; binding: NmgrBinding; bindable: boolean };
@@ -72,9 +72,9 @@ export async function discoverF5(remote: F5Remote): Promise<Resource[]> {
         const versions = parse(z.object({ versions: z.array(version) }), await read(remote, versionsPath), versionsPath).versions;
         const current = versions.find(v => v.id === detail.versionMeta.id);
         if (new Set(versions.map(v => v.id)).size !== versions.length || !current || current.published !== detail.versionMeta.published || current.name !== detail.versionMeta.name) throw invalid(versionsPath, "current Scanner version missing, duplicated or changed during discovery");
-        const bindable = current.published && z.uuid().safeParse(current.id).success && z.uuid().safeParse(detail.id).success && ["request", "response", "both"].includes(detail.direction);
+        const bindable = current.published && z.uuid().safeParse(current.id).success && z.uuid().safeParse(detail.id).success && ["request", "response", "both"].includes(detail.direction ?? "");
         result[index] = { kind: task.kind, id: detail.id, name: detail.name, description: detail.description ?? current.description ?? "—", bindable,
-          info: { currentVersionId: current.id, direction: detail.direction, versions, scannerBindings: [], packageBindings: [] },
+          info: { currentVersionId: current.id, ...(detail.direction !== undefined ? { direction: detail.direction } : {}), versions, scannerBindings: [], packageBindings: [] },
           binding: { f5: { sourceId: remote.sourceId, scannerId: detail.id, scannerName: detail.name, versionId: current.id }, released: current.published } };
       } else {
         const detail = parse(z.object({ project }), await read(remote, endpoint), endpoint).project;

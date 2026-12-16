@@ -5,7 +5,7 @@ import { addEntity, editEntity, reviseEntity, transition, isTerminalStatus, type
 import { commandSchema, caseSchema } from "./nmgr-contract";
 import { StoreError } from "./marketplace-db";
 import { DeploymentError, reportFailure } from "./diagnostics";
-import { f5Evaluation, f5Step, type F5Binding, type F5Work } from "./nmgr-f5";
+import { f5Evaluation, f5ProjectFriendlyId, f5Step, type F5Binding, type F5Work } from "./nmgr-f5";
 import type { F5Remote, F5ScannerRef } from "./f5-client";
 import { observeResource } from "./nmgr-observation";
 import { emptyNemoPolicy, nemoDraftStep } from "./nmgr-draft-sync";
@@ -310,7 +310,7 @@ export class NmgrService {
             } else {
               const bindings = this.profileBindings(doc, e!, true);
               doc.bindings[keyFor(e!)] = { ...doc.bindings[keyFor(e!)], publishedRefs: Object.fromEntries(e!.refs.map((ref, i) => [ref, bindings[i]!])) };
-              doc.jobs[id] = e!.provider === "F5" ? { actor: actor.id, phase: "f5-project-create", status: "pending", started: now(), f5: { name: `mp-${cmd.requestId}`, refs: bindings.map(b => b.f5!), cases: [], results: [], accessIndex: 0 } }
+              doc.jobs[id] = e!.provider === "F5" ? { actor: actor.id, phase: "f5-project-create", status: "pending", started: now(), f5: { name: e!.name, friendlyId: f5ProjectFriendlyId(e!), refs: bindings.map(b => b.f5!), cases: [], results: [], accessIndex: 0 } }
                 : { actor: actor.id, phase: doc.bindings[keyFor(e!)]?.guardrailId ? "profile-check" : "profile-create", status: "pending", started: now(), profile: this.profileDraft(e!, bindings) };
             }
             this.audit(doc, e!, actor, "release requested");
