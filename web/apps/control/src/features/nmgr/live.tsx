@@ -290,7 +290,7 @@ function LiveWorkspace({ demoRoles = false, role, independentEvaluation = false,
   const canCorrect = job?.purpose === "draft-sync" && job.status === "failed" && job.canCorrect && !job.inflight;
   const canEvaluateIndependently = (e: Entity) => independentEvaluationAvailable && actor.role === "IT Admin" && e.kind === "Guardrail" &&
     !e.imported && !e.sourcePending && !!e.provider && ["TEST READY", "TEST FAILED", "TEST PASSED", "DEPLOYED"].includes(e.status);
-  const rows = state.entities.filter(e => e.kind === kind && !isTerminalStatus(e.status) && (kind !== "Guardrail" || isGuardrailCatalogEntry(e)) && (view === "tests" ? ["TEST READY", "TEST PASSED", "TEST FAILED"].includes(e.status) || canEvaluateIndependently(e) : view === "signoff" ? e.status === "SIGNOFF REQUESTED" : view === "deploy" ? e.status === "SIGNED OFF" : true));
+  const rows = state.entities.filter(e => e.kind === kind && !isTerminalStatus(e.status) && (kind !== "Guardrail" || isGuardrailCatalogEntry(e)) && (view === "tests" ? actor.role === "IT Admin" && (["TEST READY", "TEST PASSED", "TEST FAILED"].includes(e.status) || canEvaluateIndependently(e)) : view === "signoff" ? e.status === "SIGNOFF REQUESTED" : view === "deploy" ? e.status === "SIGNED OFF" : true));
   const evaluationPanel = item && canEvaluateIndependently(item) ? <div className="nm-card nm-padding nm-live-panel">
     {view === "tests" && <h2>{item.name}</h2>}
     <IndependentEvaluation key={`${item.id}@${item.version}:${connectionRevision ?? ""}`} guardrail={item.id} version={item.version}
@@ -335,7 +335,7 @@ function LiveWorkspace({ demoRoles = false, role, independentEvaluation = false,
       {actor.role === "User Admin" && item.status === "SIGNOFF REQUESTED" && <Button disabled={busy} onClick={() => void action("approve")}>Approve revision</Button>}
     </div>}
   </div> : null;
-  return <NmgrShell kind={kind} view={view} owner={actor.role} identity={actor.name} controlUnit={actor.unit} busy={busy} allowRoleSwitch={demoRoles} sharedEvaluation={demoRoles && independentEvaluation} onOwner={value => onRole?.(value as Role)} onNavigate={navigate}
+  return <NmgrShell kind={kind} view={view} owner={actor.role} identity={actor.name} controlUnit={actor.unit} busy={busy} allowRoleSwitch={demoRoles} onOwner={value => onRole?.(value as Role)} onNavigate={navigate}
     title={pageTitle} description={error ? "Marketplace V3 · Connection or action requires attention" : `Marketplace V3${snapshot.accessMode === "local" ? " · Local test identity" : snapshot.accessMode === "demo" ? " · Demo role switching" : ""} · Sources: ${(snapshot.sources ?? ["NeMo"]).join(" / ")}`} actions={<div className="nm-actions">{onConfigure && <Button variant="outline" disabled={busy} onClick={onConfigure}>Connections</Button>}<Button variant="outline" disabled={busy} onClick={() => void refreshBackend()}>{querying ? "Querying backends…" : "Refresh backend status"}</Button></div>}>
     {snapshot.sourceErrors?.F5 && <p role="alert" className="nm-callout nm-connection-error mb-4">F5 unavailable: [{snapshot.sourceErrors.F5.code}] {snapshot.sourceErrors.F5.message} Reference: {snapshot.sourceErrors.F5.requestId}. NeMo remains available.</p>}
     {f5ImportError && <p role="alert" className="nm-callout nm-connection-error mb-4">{f5ImportError}</p>}
