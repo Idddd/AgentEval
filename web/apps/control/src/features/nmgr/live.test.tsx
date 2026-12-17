@@ -162,6 +162,46 @@ it("shows F5 package contents without extra type badges or colored provider labe
   expect(screen.getByText(/1 guardrail in this package/)).toBeTruthy();
   expect(screen.getByRole("button", { name: "f5-profile" })).toBeTruthy();
 });
+it("offers Cancel to the Control Unit User with a confirmation step", async () => {
+  const guard = liveEntity("cancel-me", "Guardrail", { status: "TEST READY", deployed: null, provider: "NeMo" });
+  window.history.replaceState(null, "", "/v3/guardrails?role=user#Guardrail/repository/cancel-me");
+  const fetcher = serveWorkspace([guard], "User");
+  const original = fetcher.getMockImplementation()!;
+  let sent: any;
+  fetcher.mockImplementation(async (url, init) => {
+    if (url === "/api/nmgr/commands") {
+      sent = JSON.parse(String(init?.body));
+      const data = await (await original(url, init)).json();
+      return Response.json({ ...data, revision: 2 });
+    }
+    return original(url, init);
+  });
+  render(<NmgrMode />);
+  fireEvent.click(await screen.findByRole("button", { name: "Cancel Guardrail" }));
+  const dialog = screen.getByRole("alertdialog", { name: "Confirm cancel" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Confirm cancel" }));
+  await waitFor(() => expect(sent).toMatchObject({ type: "action", id: "cancel-me", action: "cancel" }));
+});
+it("offers Decommission to the Control Unit Approver after sign-off with a confirmation step", async () => {
+  const guard = liveEntity("decom-me", "Guardrail", { status: "SIGNED OFF", deployed: null, provider: "NeMo" });
+  window.history.replaceState(null, "", "/v3/guardrails?role=approver#Guardrail/repository/decom-me");
+  const fetcher = serveWorkspace([guard], "User Admin");
+  const original = fetcher.getMockImplementation()!;
+  let sent: any;
+  fetcher.mockImplementation(async (url, init) => {
+    if (url === "/api/nmgr/commands") {
+      sent = JSON.parse(String(init?.body));
+      const data = await (await original(url, init)).json();
+      return Response.json({ ...data, revision: 2 });
+    }
+    return original(url, init);
+  });
+  render(<NmgrMode />);
+  fireEvent.click(await screen.findByRole("button", { name: "Decommission Guardrail" }));
+  const dialog = screen.getByRole("alertdialog", { name: "Confirm decommission" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Confirm decommission" }));
+  await waitFor(() => expect(sent).toMatchObject({ type: "action", id: "decom-me", action: "decommission" }));
+});
 it.each(["before", "after"])("retains NeMo backend observations when F5 import finishes %s the status query", async timing => {
   let revision = 1, imports = 0, readRevision = 0;
   let finishImport!: () => void;

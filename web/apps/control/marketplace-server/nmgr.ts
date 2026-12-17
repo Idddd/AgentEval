@@ -6,7 +6,7 @@ import { commandSchema, caseSchema } from "./nmgr-contract";
 import { StoreError } from "./marketplace-db";
 import { DeploymentError, reportFailure } from "./diagnostics";
 import { f5Evaluation, f5ProjectFriendlyId, f5Step, type F5Binding, type F5Work } from "./nmgr-f5";
-import type { F5Remote, F5ScannerRef } from "./f5-client";
+import { scannerBody, type F5Remote, type F5ScannerRef } from "./f5-client";
 import { observeResource } from "./nmgr-observation";
 import { emptyNemoPolicy, nemoDraftStep } from "./nmgr-draft-sync";
 import { discoverNemo, mergeNemo } from "./nmgr-import";
@@ -305,8 +305,22 @@ export class NmgrService {
             if (actor.role !== "IT Admin" || e!.status !== "SIGNED OFF") fail(403, "Deployment requires Tech and an approved revision.");
             if (e!.kind === "Guardrail") {
               const binding = doc.bindings[keyFor(e!)], run = e!.runs[0];
-              if (!(e!.provider === "F5" ? binding?.f5?.versionId : binding?.revision) || !run?.passed || run.version !== e!.version || run.configurationRevision !== e!.configurationRevision) fail(409, "Missing current backend evaluation evidence.");
-              doc.jobs[id] = { actor: actor.id, phase: e!.provider === "F5" ? "f5-scanner-publish" : "policy-publish", status: "pending", started: now() };
+              if (!run?.passed || run.version !== e!.version || run.configurationRevision !== e!.configurationRevision) fail(409, "Missing current backend evaluation evidence.");
+              if (e!.provider === "F5") {
+                if (binding?.f5?.versionId) {
+                  doc.jobs[id] = { actor: actor.id, phase: "f5-scanner-publish", status: "pending", started: now() };
+                } else {
+                  if (!this.f5) fail(503, "F5 is not configured.");
+                  if (!e!.config) fail(409, "F5 Guardrail implementation is missing.");
+                  const target = doc.bindings[keyFor(e!)] ??= {};
+                  target.f5 = { ...target.f5, sourceId: this.f5.sourceId, scannerName: e!.name };
+                  doc.jobs[id] = { actor: actor.id, phase: "f5-scanner-create", status: "pending", started: now(),
+                    f5: { name: e!.name, friendlyId: f5ProjectFriendlyId(e!), scanner: scannerBody(e!.name, e!.config), refs: [], cases: [], results: [], accessIndex: 0, publishOnly: true } };
+                }
+              } else {
+                if (!binding?.revision) fail(409, "Missing current backend evaluation evidence.");
+                doc.jobs[id] = { actor: actor.id, phase: "policy-publish", status: "pending", started: now() };
+              }
             } else {
               const bindings = this.profileBindings(doc, e!, true);
               doc.bindings[keyFor(e!)] = { ...doc.bindings[keyFor(e!)], publishedRefs: Object.fromEntries(e!.refs.map((ref, i) => [ref, bindings[i]!])) };

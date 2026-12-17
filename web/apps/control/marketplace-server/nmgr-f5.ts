@@ -8,7 +8,7 @@ import type { NmgrBinding, NmgrJob } from "./nmgr";
 
 export type F5Binding = { sourceId: string; scannerId?: string; scannerName?: string; versionId?: string; projectId?: string; packageId?: string };
 export type F5Case = { input: string; expected: "allow" | "block"; phase: "input" | "output" };
-export type F5Work = { name: string; friendlyId?: string; scanner?: ReturnType<typeof scannerBody>; refs: F5ScannerRef[]; cases: F5Case[]; results: ReturnType<typeof scanEvidence>[]; accessIndex: number };
+export type F5Work = { name: string; friendlyId?: string; scanner?: ReturnType<typeof scannerBody>; refs: F5ScannerRef[]; cases: F5Case[]; results: ReturnType<typeof scanEvidence>[]; accessIndex: number; publishOnly?: boolean };
 const uuid = z.string().uuid();
 const requireMatch = (ok: unknown, message: string) => { if (!ok) throw new DeploymentError("f5", "f5_binding_conflict", message, undefined, 409); };
 /** F5 friendlyId accepts letters, numbers and dashes only. Keep the human name in `name`. */
@@ -60,6 +60,7 @@ export async function f5Step(e: Entity, binding: NmgrBinding, job: NmgrJob, remo
     move("f5-scanner-read");
   } else if (job.phase === "f5-scanner-read") {
     const { versionId } = await readScanner(remote, b, e); b.versionId = versionId;
+    if (work.publishOnly) { move("f5-scanner-publish"); return; }
     work.refs = [{ id: b.scannerId!, version: versionId, direction: e.config!.direction, enabled: true, blocking: true, mode: "block" }];
     move("f5-project-create");
   } else if (job.phase === "f5-project-create") {

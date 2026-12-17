@@ -130,6 +130,7 @@ function LiveWorkspace({ demoRoles = false, role, independentEvaluation = false,
   const [source, setSource] = useState<"NeMo" | "F5" | "">("");
   const [reason, setReason] = useState("");
   const [remoteId, setRemoteId] = useState("");
+  const [retire, setRetire] = useState<"cancel" | "decommission" | null>(null);
   const mounted = useRef(true);
   useEffect(() => {
     const restore = () => { setLocation(readLiveLocation()); setForm(null); setCreateGuardrail(false); document.documentElement.scrollTop = 0; document.body.scrollTop = 0; };
@@ -262,7 +263,7 @@ function LiveWorkspace({ demoRoles = false, role, independentEvaluation = false,
   }, []);
   useEffect(() => {
     const item = snapshot?.state.entities.find(e => e.id === selected);
-    setConfig(item?.config ?? emptyConfig()); setSource(""); setReason(""); setRemoteId("");
+    setConfig(item?.config ?? emptyConfig()); setSource(""); setReason(""); setRemoteId(""); setRetire(null);
   }, [selected]);
   async function execute(command: Record<string, unknown>, onError?: (message: string) => void) {
     if (command.type === "reconcile" && current.current?.state.entities.find(e => e.id === command.id)?.provider === "F5") {
@@ -311,6 +312,12 @@ function LiveWorkspace({ demoRoles = false, role, independentEvaluation = false,
   const implementationSource = item?.sourcePending ? source || "NeMo" : item?.provider ?? "NeMo";
   const implementationError = implementationSource === "NeMo" && config.scannerType === "custom" ? nemoPolicyError(config.content) : null;
   const action = (name: string) => item && execute({ type: "action", id: item.id, action: name, ...(name === "implement" ? { config, provider: implementationSource } : {}), ...(name === "reject" ? { reason } : {}) });
+  const canCancel = !!item && !item.imported && actor.role === "User" && ["DRAFT", "TEST READY", "TEST FAILED", "TEST PASSED", "SIGNOFF REQUESTED"].includes(item.status);
+  const canDecommission = !!item && !item.imported && actor.role === "User Admin" && ["SIGNED OFF", "DEPLOYED"].includes(item.status);
+  async function retireRecord() {
+    if (!item || !retire) return;
+    if (await action(retire)) { setRetire(null); navigate(item.kind, "repository"); }
+  }
   const pageTitle = form ? `${form === "create" ? "New" : form === "revise" ? "Revise" : "Edit"} ${kind}${kind === "Guardrail" && form === "create" ? " Request" : ""}` : view === "dashboard" || view === "operations" ? "Guardrail Dashboard" : view === "audit" || view === "logs" ? "Trace" : view === "tests" ? `${kind} Evaluation` : view === "signoff" ? `${kind} Sign-Off` : view === "deploy" ? `${kind} Deployment` : kind === "Profile" ? "Configure Profiles" : actor.role === "IT Admin" ? "Guardrail Requests" : "Configure Guardrails";
   // Sign-off only exists while this revision can still be submitted. Once it
   // is requested, signed off or deployed the revision is finished, so the
@@ -329,12 +336,24 @@ function LiveWorkspace({ demoRoles = false, role, independentEvaluation = false,
     {actor.role === "User" && !pending && item.status === "DEPLOYED" && <Button disabled={busy} onClick={() => setForm("revise")}>Create revision</Button>}
     {actor.role === "IT Admin" && !pending && item.status === "SIGNED OFF" && <Button disabled={busy} onClick={() => void action("deploy")}>Release to {item.provider ?? "NeMo"}</Button>}
     {actor.role === "IT Admin" && item.kind === "Guardrail" && (!pending || canCorrect) && ["DRAFT", "TEST FAILED"].includes(item.status) && <Button disabled={busy} onClick={() => document.getElementById("nmgr-implementation")?.scrollIntoView({ behavior: "smooth", block: "start" })}>Configure</Button>}
+    {canCancel && <Button variant="outline" disabled={busy || !!pending} onClick={() => setRetire("cancel")}>Cancel {item.kind}</Button>}
+    {canDecommission && <Button variant="outline" disabled={busy || !!pending} onClick={() => setRetire("decommission")}>Decommission {item.kind}</Button>}
     {(signoffInPlay || (actor.role === "User Admin" && item.status === "SIGNOFF REQUESTED")) && <div className="ml-auto flex flex-wrap items-center gap-2">
       {signoffInPlay && <Button variant={canRequestSignoff ? "default" : "outline"} disabled={busy || !canRequestSignoff} title={canRequestSignoff ? undefined : signoffReason} aria-disabled={!canRequestSignoff} onClick={() => { if (canRequestSignoff) void action("request"); }}>Request sign-off</Button>}
       {signoffInPlay && !canRequestSignoff && signoffReason && <span className="nm-muted">{signoffReason}</span>}
       {actor.role === "User Admin" && item.status === "SIGNOFF REQUESTED" && <Button disabled={busy} onClick={() => void action("approve")}>Approve revision</Button>}
     </div>}
   </div> : null;
+  const retirePanel = item && retire ? <section className="nm-card nm-padding nm-live-panel" role="alertdialog" aria-label={`Confirm ${retire}`}>
+    <h3>{retire === "cancel" ? `Cancel ${item.kind}` : `Decommission ${item.kind}`}</h3>
+    <p>{retire === "cancel" ? "Cancel this record before sign-off?" : "Decommission this signed-off or deployed record?"}</p>
+    <p className="nm-muted">This ends its lifecycle and hides it from the default list. History and audit are retained. No NeMo or F5 resource is deleted.</p>
+    {retire === "decommission" && item.kind === "Guardrail" && <p className="nm-muted">A Guardrail still referenced by active Profiles cannot be decommissioned.</p>}
+    <div className="flex flex-wrap items-center gap-2 mt-3">
+      <Button variant="destructive" disabled={busy} onClick={() => void retireRecord()}>Confirm {retire === "cancel" ? "cancel" : "decommission"}</Button>
+      <Button variant="outline" disabled={busy} onClick={() => setRetire(null)}>Keep record</Button>
+    </div>
+  </section> : null;
   return <NmgrShell kind={kind} view={view} owner={actor.role} identity={actor.name} controlUnit={actor.unit} busy={busy} allowRoleSwitch={demoRoles} onOwner={value => onRole?.(value as Role)} onNavigate={navigate}
     title={pageTitle} description={error ? "Marketplace V3 · Connection or action requires attention" : `Marketplace V3${snapshot.accessMode === "local" ? " · Local test identity" : snapshot.accessMode === "demo" ? " · Demo role switching" : ""} · Sources: ${(snapshot.sources ?? ["NeMo"]).join(" / ")}`} actions={<div className="nm-actions">{onConfigure && <Button variant="outline" disabled={busy} onClick={onConfigure}>Connections</Button>}<Button variant="outline" disabled={busy} onClick={() => void refreshBackend()}>{querying ? "Querying backends…" : "Refresh backend status"}</Button></div>}>
     {snapshot.sourceErrors?.F5 && <p role="alert" className="nm-callout nm-connection-error mb-4">F5 unavailable: [{snapshot.sourceErrors.F5.code}] {snapshot.sourceErrors.F5.message} Reference: {snapshot.sourceErrors.F5.requestId}. NeMo remains available.</p>}
@@ -345,7 +364,7 @@ function LiveWorkspace({ demoRoles = false, role, independentEvaluation = false,
     {view === "dashboard" || view === "operations" ? <LiveDashboard key={JSON.stringify([actor.id, actor.role, actor.unit])} state={state} bindings={snapshot.bindings} actor={actor} headers={requestHeaders} refresh={dashboardRefresh} onCreate={openGuardrailCreate} onOpen={openRecord} />
     : view === "audit" || view === "logs" ? <section className="nm-card"><div className="nm-card-head"><h3>Operation History</h3><span>{state.audit.length} recorded actions</span></div><p className="nm-muted nm-padding">Marketplace configuration history. Runtime traffic traces are not connected (0).</p><div className="nm-scroll"><table><thead><tr><th>Time</th><th>Record</th><th>Actor</th><th>Action</th></tr></thead><tbody>{state.audit.map(a => <tr key={a.id}><td>{new Date(a.time).toLocaleString()}</td><td>{a.entity}</td><td>{a.actor}</td><td>{a.action}</td></tr>)}</tbody></table></div>{!state.audit.length && <p className="nm-empty">No recorded actions.</p>}</section>
     : form ? <LiveForm key={`${form}:${selected}`} kind={kind} initial={form === "create" ? undefined : item} state={state} sources={snapshot.sources ?? ["NeMo"]} mode={form} controlUnit={actor.unit} approvers={snapshot.approvers ?? ["Control Unit Approver"]} busy={busy} onCancel={() => setForm(null)} onSave={async draft => { if (await execute({ type: form, draft })) { setSelected(draft.id); setForm(null); } }} />
-    : item ? <div className="space-y-5"><Button variant="ghost" onClick={() => setSelected("")}><ArrowLeft size={16} />Back to list</Button>{upstreamStrip}{view === "tests" && evaluationPanel}<section className="nm-card nm-padding nm-full-detail nm-live-panel"><div className="nm-detail-head"><div><h2>{item.name}</h2><p className="nm-muted">{sourceLabel(item)} · {item.imported ? "External resource" : `Revision ${item.version}`}</p></div><LiveStatus item={item} /></div>{item.imported ? <p className="nm-callout">Imported from {item.provider ?? "NeMo"} · Managed in {item.provider ?? "NeMo"}. Missing ownership and location metadata are not supplied by the source. Workspace scope: {item.unit}.</p> : <WorkflowSteps item={item} releaseProfile />}{itemActions}{item.imported ? <ImportedInfo item={item} state={state} onOpen={openRecord} /> : item.kind === "Guardrail" ? <GuardrailInfo item={item} state={state} policyJson={item.provider !== "F5" && item.config?.scannerType === "custom"} onProfile={id => { const profile = state.entities.find(e => e.id === id); if (profile) openRecord(profile); }} /> : <div className="nm-info"><section><h3>Use Case</h3><p className="nm-info-description">{item.description}</p></section><section><h3>Ownership &amp; scope</h3><dl className="nm-info-facts">{[["Control Unit", item.unit], ["Location", item.location], ["Custodian", item.custodian], ["Published revision", item.deployed === null ? "Not published" : `v${item.deployed}`]].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl></section></div>}
+    : item ? <div className="space-y-5"><Button variant="ghost" onClick={() => setSelected("")}><ArrowLeft size={16} />Back to list</Button>{upstreamStrip}{view === "tests" && evaluationPanel}<section className="nm-card nm-padding nm-full-detail nm-live-panel"><div className="nm-detail-head"><div><h2>{item.name}</h2><p className="nm-muted">{sourceLabel(item)} · {item.imported ? "External resource" : `Revision ${item.version}`}</p></div><LiveStatus item={item} /></div>{item.imported ? <p className="nm-callout">Imported from {item.provider ?? "NeMo"} · Managed in {item.provider ?? "NeMo"}. Missing ownership and location metadata are not supplied by the source. Workspace scope: {item.unit}.</p> : <WorkflowSteps item={item} releaseProfile />}{itemActions}{retirePanel}{item.imported ? <ImportedInfo item={item} state={state} onOpen={openRecord} /> : item.kind === "Guardrail" ? <GuardrailInfo item={item} state={state} policyJson={item.provider !== "F5" && item.config?.scannerType === "custom"} onProfile={id => { const profile = state.entities.find(e => e.id === id); if (profile) openRecord(profile); }} /> : <div className="nm-info"><section><h3>Use Case</h3><p className="nm-info-description">{item.description}</p></section><section><h3>Ownership &amp; scope</h3><dl className="nm-info-facts">{[["Control Unit", item.unit], ["Location", item.location], ["Custodian", item.custodian], ["Published revision", item.deployed === null ? "Not published" : `v${item.deployed}`]].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl></section></div>}
       {item.imported?.f5 && <F5CatalogDetails item={item} state={state} bindings={snapshot.bindings} onOpen={openRecord} />}
       {item.kind === "Profile" && !item.imported?.f5 && <section><h3>{item.imported ? "NeMo Policy bindings (draft)" : "Guardrails"}</h3><ul className="nm-live-refs">{item.imported ? item.imported.policyBindings.map((ref, index) => {
         const target = state.entities.find(e => e.kind === "Guardrail" && Object.entries(snapshot.bindings).some(([key, b]) => key.startsWith(`${e.id}@`) && b.policyId === ref.policyId));

@@ -51,6 +51,33 @@ async function evaluate(f: ReturnType<typeof fixture>) {
   return f.advance();
 }
 describe("V2 F5 lifecycle", () => {
+  it("releases an F5 Guardrail whose acceptance came from Evaluate without a prior F5 Scanner", async () => {
+    const f = fixture();
+    await f.cmd(user, { type: "create", draft });
+    await f.cmd(tech, { type: "action", id: draft.id, action: "implement", provider: "F5", config });
+    const implemented = await f.service.snapshot(tech);
+    const guardrail = implemented.state.entities.find(e => e.id === draft.id)!;
+    expect(implemented.bindings[`${draft.id}@1`]).toBeUndefined();
+    await f.service.recordExternalEvaluation(tech, {
+      guardrail: draft.id, version: 1, configurationRevision: guardrail.configurationRevision ?? 0,
+      runId: "evaluate-f5-release", dataset: "Uploaded: cases.json", passed: true, status: "COMPLETED",
+      cases: 1, results: [{ caseId: "case-1", passed: true }],
+    });
+    await f.cmd(user, { type: "action", id: draft.id, action: "request" });
+    await f.cmd(approver, { type: "action", id: draft.id, action: "approve" });
+    await f.cmd(tech, { type: "action", id: draft.id, action: "deploy" });
+    const released = await f.advance();
+    expect(released.state.entities.find(e => e.id === draft.id)?.status).toBe("DEPLOYED");
+    expect(f.scanners.size).toBe(1);
+    const scanner = [...f.scanners.values()][0]!;
+    expect(scanner.name).toBe(draft.name);
+    expect(scanner.versionMeta.published).toBe(true);
+    expect(released.bindings[`${draft.id}@1`]).toMatchObject({ released: true,
+      publishedVersion: scanner.versionMeta.id,
+      f5: { scannerId: scanner.id, versionId: scanner.versionMeta.id } });
+    expect(f.calls.some(call => call.path === "/projects")).toBe(false);
+  });
+
   it("evaluates, approves and publishes an exact Scanner then pins it in a Project", async () => {
     const f = fixture();
     const tested = await evaluate(f);
