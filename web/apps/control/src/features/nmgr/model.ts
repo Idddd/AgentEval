@@ -23,7 +23,7 @@ export function roleForOwner(owner: string): Role {
 }
 export const canAuthor = (role: Role) => role === "User";
 export type Run = {
-  evidence?: { source: "NeMo" | "F5"; status: string; results: Array<{ caseId: string; passed: boolean; actualDecision?: string | undefined; reason?: string | undefined; [key: string]: unknown }>; failureReason: string | null };
+  evidence?: { source: "NeMo" | "F5" | "Evaluate"; status: string; results: Array<{ caseId: string; passed: boolean; actualDecision?: string | undefined; reason?: string | undefined; [key: string]: unknown }>; failureReason: string | null };
   tester?: Role;
   configurationRevision?: number;
   id: string;

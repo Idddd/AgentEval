@@ -12,6 +12,7 @@ const map = (values: unknown) => ({ type: "object", additionalProperties: values
 const obj = (properties: Record<string, unknown>, required = Object.keys(properties), additionalProperties = false) => ({ type: "object", properties, required, additionalProperties });
 const generated = (schema: z.ZodType) => { const { $schema, ...value } = z.toJSONSchema(schema); return value; };
 const provider = choice("NeMo", "F5"), role = choice("User", "User Admin", "IT Admin");
+const evaluationSource = choice("NeMo", "F5", "Evaluate");
 const attributes = obj({ bu: text, agent: text, data: text });
 const importedRef = obj({ policyId: text, policyVersion: text, enabledRuleIds: strings, enabledRails: strings });
 const metadata = { name: text, description: text, policies: strings, refs: strings, unit: text, location: text, mandatory: bool, attributes,
@@ -34,7 +35,7 @@ export const responseSchemas = {
   F5CatalogInfo: obj({ currentVersionId: text, direction: text, deploymentStatus: text, versions: list(ref("F5CatalogVersion")), scannerBindings: list(ref("F5CatalogScannerBinding")), packageBindings: list(obj({ id: text, version: text, enabled: bool }, ["id"])) }, ["versions", "scannerBindings", "packageBindings"]),
   ImportedResource: obj({ remoteId: text, available: bool, publishedVersion: text, bindable: bool, checkedAt: text, policyBindings: list(importedRef), f5: ref("F5CatalogInfo") }, ["remoteId", "available", "checkedAt", "policyBindings"]),
   EvaluationResult: obj({ caseId: text, passed: bool, actualDecision: text, reason: text }, ["caseId", "passed"], true),
-  EvaluationEvidence: obj({ source: provider, status: text, results: list(ref("EvaluationResult")), failureReason: { type: ["string", "null"] } }),
+  EvaluationEvidence: obj({ source: evaluationSource, status: text, results: list(ref("EvaluationResult")), failureReason: { type: ["string", "null"] } }),
   EvaluationRun: obj({ id: text, version, base: { type: ["integer", "null"], minimum: 1 }, dataset: text, passed: bool, start: text, end: text, cases: integer, tester: role, configurationRevision: integer, evidence: ref("EvaluationEvidence") }, ["id", "version", "base", "dataset", "passed", "start", "end", "cases"]),
   Revision: obj(metadata, ["name", "description", "policies", "refs", "unit", "location", "mandatory", "attributes"]),
   Entity: obj({

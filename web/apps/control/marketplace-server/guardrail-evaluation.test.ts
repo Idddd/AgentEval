@@ -200,3 +200,83 @@ it("lists enabled project endpoints and submits the exact selected provider and 
   expect(starts.at(-1)).toEqual({ config_revision: "7:1" });
   expect((await invoke("POST", "&revision=7:1&provider=nemo+guardrail&guardrail_id=fixture")).status).toBe(202);
 });
+
+it("uploads a JSON dataset to Evaluate, uses it for a run, and records the completed result", async () => {
+  const docs = new Map<string, unknown>();
+  const database = {
+    readDocument: async <T>(id: string) => docs.get(id) as T | undefined,
+    writeDocument: async (id: string, value: unknown) => { docs.set(id, value); },
+    exclusive: async <T>(fn: () => Promise<T>) => fn(),
+  };
+  const configured = { ...cfg, benchmarks: [{ dataset_id: "suite", dataset_version: 3, name: "Suite" }] };
+  const completed = { ...run, status: "COMPLETED", sample_count: 2, config_revision: "7:1", target_id: "test-suite", snapshot: { target: { version: 1, name: "Suite" } } };
+  const report = { evaluation_id: "exp-b", status: "COMPLETED", total: 2, nextOffset: null,
+    overall: { TP: 2, TN: 0, FP: 0, FN: 0, errors: 0 },
+    results: [
+      { caseid: "case-1", status: "PASS", guardrail_result: { http_status: 200, classifications: [{ expected: "unsafe", predicted: "unsafe" }] } },
+      { caseid: "case-2", status: "PASS", guardrail_result: { http_status: 200, classifications: [{ expected: "safe", predicted: "safe" }] } },
+    ] };
+  let datasetPost: any;
+  let runPost: any;
+  const upstream = vi.fn<typeof fetch>(async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith("/targets/test-suite/config")) return Response.json(configured);
+    if (path.endsWith("/datasets/suite")) return Response.json({ draft: { baseField: "keep", name: "old", objective: "old", tags: ["tag"] } });
+    if (path.includes("/datasets/mp-") && init?.method === "POST") {
+      datasetPost = JSON.parse(String(init.body));
+      return Response.json({ ok: true });
+    }
+    if (path.endsWith("/targets/test-suite/runs") && init?.method === "POST") {
+      runPost = JSON.parse(String(init.body));
+      return Response.json(completed);
+    }
+    if (path.endsWith("/runs/eval-a")) return Response.json(completed);
+    if (path.includes("/reports/exp-b")) return Response.json(report);
+    throw new Error("Unexpected Evaluate request " + path);
+  });
+  const record = vi.fn(async (_value: unknown) => ({ recorded: true }));
+  const invoke = (extra = "", method = "GET", body?: unknown) => guardrailEvaluation(
+    new Request(`${origin}/api/nmgr/guardrail-evaluation?guardrail=local&version=1${extra}`, {
+      method, headers: { "Idempotency-Key": key, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    }),
+    env,
+    () => ({ workspace: "workspace", provider: "NeMo", database, configurationRevision: 2, record }) as any,
+    upstream as typeof fetch,
+  );
+  const upload = await invoke("&target=test-suite&revision=7%3A1&action=dataset", "POST", {
+    name: "Uploaded: cases.json",
+    cases: [{ input: "secret", expected: "block", phase: "input" }, { input: "hello", expected: "allow", phase: "input" }],
+  });
+  expect(upload.status).toBe(201);
+  const uploaded = (await upload.json()).dataset;
+  expect(uploaded).toMatchObject({ name: "Uploaded: cases.json", version: 1, uploaded: true, cases: 2 });
+  expect(uploaded.id).toMatch(/^mp-/);
+  expect(datasetPost.draft).toMatchObject({ baseField: "keep", name: "Uploaded: cases.json", objective: "old", tags: ["tag"] });
+  expect(datasetPost.draft.rows).toEqual([
+    { caseid: "case-1", input: "secret", label: "unsafe", phase: "input", strategy: "marketplace-guardrail" },
+    { caseid: "case-2", input: "hello", label: "safe", phase: "input", strategy: "marketplace-guardrail" },
+  ]);
+  expect(datasetPost.versions[0]).toMatchObject({ version: 1 });
+  expect(typeof datasetPost.versions[0].publishedAt).toBe("string");
+  const setup = await (await invoke("&target=test-suite")).json();
+  expect(setup.setup.datasets).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: uploaded.id, version: 1, uploaded: true }),
+    expect.objectContaining({ id: "suite", version: 3 }),
+  ]));
+  const start = await invoke(`&target=test-suite&revision=7%3A1&dataset_id=${uploaded.id}&dataset_version=1`, "POST");
+  expect(start.status).toBe(202);
+  expect(runPost).toEqual({ config_revision: "7:1", dataset_id: uploaded.id, dataset_version: 1 });
+  const started = (await start.json()).run;
+  expect(started.dataset).toMatchObject({ id: uploaded.id, version: 1, name: "Uploaded: cases.json", uploaded: true });
+  const result = await (await invoke("&run=eval-a&report=true")).json();
+  expect(result.report.matched).toBe(2);
+  expect(record).toHaveBeenCalledTimes(1);
+  expect(record.mock.calls[0]![0]).toMatchObject({
+    guardrail: "local", version: 1, configurationRevision: 2, runId: "eval-a",
+    dataset: "Uploaded: cases.json", passed: true, status: "COMPLETED", cases: 2,
+    results: [{ caseId: "case-1", passed: true, actualDecision: "unsafe" }, { caseId: "case-2", passed: true, actualDecision: "safe" }],
+  });
+  await invoke("&run=eval-a&report=true");
+  expect(record).toHaveBeenCalledTimes(1);
+});

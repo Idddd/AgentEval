@@ -68,6 +68,55 @@ describe("V2 authoritative workflow", () => {
     expect((await f.service.snapshot(rmg)).state.entities.find(e => e.id === "rmg-profile")?.status).toBe("SIGNOFF REQUESTED");
     expect((await f.service.snapshot(user)).state.entities).toHaveLength(1);
   });
+  it("records an Evaluate result as current acceptance evidence and unblocks sign-off", async () => {
+    const f = fixture();
+    await command(f, user, { type: "create", draft });
+    const doc = (await f.db.readDocument<NmgrDocument>("nmgr:test"))!;
+    const entity = doc.state.entities[0]!;
+    entity.sourcePending = false;
+    entity.status = "TEST READY";
+    entity.provider = "NeMo";
+    entity.configurationRevision = 2;
+    await f.db.writeDocument("nmgr:test", doc);
+    const result = await f.service.recordExternalEvaluation(tech, {
+      guardrail: draft.id, version: 1, configurationRevision: 2, runId: "evaluate-run-1",
+      dataset: "Uploaded: cases.json", passed: true, status: "COMPLETED", cases: 2,
+      results: [{ caseId: "case-1", passed: true }, { caseId: "case-2", passed: true }],
+    });
+    expect(result).toEqual({ recorded: true });
+    const passed = await f.service.snapshot(tech);
+    expect(passed.state.entities[0]?.status).toBe("TEST PASSED");
+    expect(passed.state.entities[0]?.runs[0]).toMatchObject({
+      id: "evaluate-run-1", dataset: "Uploaded: cases.json", passed: true, cases: 2,
+      tester: "IT Admin", evidence: { source: "Evaluate", status: "COMPLETED" },
+    });
+    expect((await f.service.snapshot(user)).state.entities[0]?.runs).toHaveLength(1);
+    const requested = await command(f, user, { type: "action", id: draft.id, action: "request" });
+    expect(requested.state.entities.find(e => e.id === draft.id)?.status).toBe("SIGNOFF REQUESTED");
+    // Replaying the same terminal report must not create another run.
+    await f.service.recordExternalEvaluation(tech, {
+      guardrail: draft.id, version: 1, configurationRevision: 2, runId: "evaluate-run-1",
+      dataset: "Uploaded: cases.json", passed: false, status: "COMPLETED", cases: 2, results: [],
+    });
+    expect((await f.service.snapshot(tech)).state.entities[0]?.runs).toHaveLength(1);
+  });
+
+  it("does not record stale or non-Tech Evaluate evidence", async () => {
+    const f = fixture();
+    await command(f, user, { type: "create", draft });
+    const doc = (await f.db.readDocument<NmgrDocument>("nmgr:test"))!;
+    const entity = doc.state.entities[0]!;
+    entity.sourcePending = false;
+    entity.status = "TEST READY";
+    entity.configurationRevision = 2;
+    await f.db.writeDocument("nmgr:test", doc);
+    const input = { guardrail: draft.id, version: 1, runId: "evaluate-run-2", dataset: "suite",
+      passed: true, status: "COMPLETED", cases: 1, results: [{ caseId: "case-1", passed: true }] };
+    expect(await f.service.recordExternalEvaluation(tech, { ...input, configurationRevision: 1 })).toEqual({ recorded: false, reason: "configuration_changed" });
+    expect(await f.service.recordExternalEvaluation(user, { ...input, configurationRevision: 2 })).toEqual({ recorded: false, reason: "role" });
+    expect((await f.service.snapshot(tech)).state.entities[0]?.status).toBe("TEST READY");
+  });
+
   it("maps benign acceptance inputs to policy scenarios, not required matching rule tests", async () => {
     const f = fixture();
     await command(f, user, { type: "create", draft });

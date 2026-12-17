@@ -330,7 +330,7 @@ export const workflowFields = {
   ResourceJob: jobFields,
   EvaluationRun: evaluations,
   ResourceEvaluation: evaluations,
-  EvaluationEvidence: fields("Results → expanded provider evaluation evidence.", { source: "NeMo or F5 source of the evidence.", status: "Raw provider run status.", results: "Per-case evaluation outcomes.", failureReason: "Provider failure explanation when present; null is no reported reason." }),
+  EvaluationEvidence: fields("Results → expanded evaluation evidence.", { source: "NeMo, F5 or Evaluate source of the evidence.", status: "Raw provider or Evaluate run status.", results: "Per-case evaluation outcomes.", failureReason: "Failure explanation when present; null is no reported reason." }),
   EvaluationResult: fields("Results → Case, Result, Decision and Details columns.", { caseId: "Provider case ID.", passed: "Whether the case met its expected outcome.", actualDecision: "Provider decision when available.", reason: "Reported detail or reason for the case outcome." }),
   Workspace: {
     ...context,

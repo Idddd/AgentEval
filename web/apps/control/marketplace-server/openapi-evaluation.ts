@@ -10,13 +10,23 @@ const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 const list = (items: object) => ({ type: "array", items });
 const obj = (properties: Record<string, object>, required = Object.keys(properties)) => ({ type: "object", properties, required, additionalProperties: false });
 const source = { type: "string", const: "mock", ...field("Present for simulated results when V3 has no Evaluate URL.", panel) };
-const history = { id, status, createdAt: text, target: id, targetName: text, targetVersion: count, configRevision: revision };
+const dataset = obj({ id, name: text, version: count, uploaded: { type: "boolean" }, cases: count, createdAt: text }, ["id", "name", "version"]);
+const history = { id, status, createdAt: text, target: id, targetName: text, targetVersion: count, configRevision: revision,
+  dataset, configurationRevision: count };
 const historyRequired = ["id", "status", "createdAt"];
 const historyDocs = fields(`${panel} Recent runs selector.`, {
   target: "Evaluate configuration that executed this run.",
   targetName: "Configuration display name captured when the run started.",
   targetVersion: "Evaluate target version at run time, independent of the Marketplace Guardrail version.",
   configRevision: "Evaluate configuration revision used at submission.",
+  dataset: "Dataset selected or uploaded for this run.",
+  configurationRevision: "Marketplace Guardrail configuration revision captured when this run started.",
+  "dataset.id": "Evaluate dataset ID.",
+  "dataset.name": "Dataset display name.",
+  "dataset.version": "Published dataset version.",
+  "dataset.uploaded": "True for a dataset uploaded from this Marketplace Guardrail revision.",
+  "dataset.cases": "Number of uploaded cases, when recorded.",
+  "dataset.createdAt": "Upload time for an uploaded dataset, when recorded.",
   id: "Identifier of the run used in follow-up status and report requests.",
   status: "Run state. Display running, completed, failed or cancelled.",
   createdAt: "Run creation timestamp shown in the selector.",
@@ -40,7 +50,7 @@ export const independentEvaluationSchemas = {
     source,
     setup: obj({ revision, target: id, demo: { type: "boolean" }, endpoint: { anyOf: [id, { type: "null" }] },
       supportsEndpointSelection: { type: "boolean" }, endpoints: list(obj({ provider: text, id, name: text, isDefault: { type: "boolean" } })), endpointError: text,
-      datasets: list(obj({ id, name: text, version: count })) }, ["revision", "target", "demo", "endpoint", "datasets"]),
+      datasets: list(dataset) }, ["revision", "target", "demo", "endpoint", "datasets"]),
     history: list(obj(history, historyRequired)),
   }, ["setup", "history"]), {
     ...fields(panel, {
@@ -56,10 +66,13 @@ export const independentEvaluationSchemas = {
       "setup.endpoints.name": "Endpoint dropdown label.",
       "setup.endpoints.isDefault": "Preselect this endpoint on opening the configuration.",
       "setup.endpointError": "Optional registry lookup failed. Runs can still be submitted using Evaluate settings.",
-      "setup.datasets": "Published datasets displayed under Dataset.",
+      "setup.datasets": "Published datasets and previously uploaded datasets displayed under Dataset.",
       "setup.datasets.id": "Stable Evaluate dataset identifier.",
       "setup.datasets.name": "Benchmark display name, falling back to the dataset ID.",
       "setup.datasets.version": "Published dataset version in the Dataset label.",
+      "setup.datasets.uploaded": "True for a dataset uploaded from this Marketplace Guardrail revision.",
+      "setup.datasets.cases": "Number of uploaded cases, when recorded.",
+      "setup.datasets.createdAt": "Upload time for an uploaded dataset, when recorded.",
       history: "Up to twelve recent runs started from the current Guardrail version on this Evaluate connection and project.",
     }),
     ...under("history", historyDocs),
@@ -108,6 +121,15 @@ export const independentEvaluationSchemas = {
     "error.code": "Stable failure code, such as evaluation_report_pending while report creation is in progress.",
     "error.message": "Safe explanation for the alert. Use X-Request-ID when reporting the error.",
   })),
+  IndependentEvaluationDataset: withFieldDocs(obj({ dataset }), fields(`${panel} Upload JSON dataset table.`, {
+    dataset: "Reference returned after a JSON dataset is stored in Evaluate.",
+    "dataset.id": "Opaque Evaluate dataset ID to send with the run.",
+    "dataset.name": "Dataset name captured when the upload started.",
+    "dataset.version": "Published dataset version; currently 1 for an upload.",
+    "dataset.uploaded": "True for a Marketplace-uploaded dataset.",
+    "dataset.cases": "Number of valid cases stored.",
+    "dataset.createdAt": "Time the dataset was stored.",
+  })),
 };
 
 export function independentEvaluationOpenApi(commonParameters: object[], errors: Record<string, { description: string }>) {
@@ -132,7 +154,7 @@ export function independentEvaluationOpenApi(commonParameters: object[], errors:
     ["default", response("Structured evaluation or dependency failure.", errorSchema)],
   ]);
   const base = { tags: ["Evaluations"], security: [{}, { bearerAuth: [] }] };
-  const access = " This V3 endpoint is same-origin. Strict V3 requires the Tech role and a user Bearer token. Shared V3 role selection follows deployment settings. Independent results do not alter provider sign-off evidence.";
+  const access = " This V3 endpoint is same-origin. Strict V3 requires the Tech role and a user Bearer token. Shared V3 role selection follows deployment settings. A completed Evaluate report is recorded as the current Guardrail revision's acceptance evidence.";
   return {
     get: {
       ...base, operationId: "getIndependentEvaluation",
@@ -150,16 +172,20 @@ export function independentEvaluationOpenApi(commonParameters: object[], errors:
     },
     post: {
       ...base, operationId: "startIndependentEvaluation", summary: "Start the selected published evaluation suite",
-      description: "Start a run using the setup revision and a client UUID. Reuse both after an unconfirmed submission. The request has no JSON body." + access,
+      description: "Start a run using the setup revision, optional dataset selection and a client UUID. Reuse both after an unconfirmed submission. With action=dataset, store the JSON body as a named dataset in Evaluate and return its reference; no run starts for that request." + access,
       parameters: [
         ...parameters,
         parameter("target", id, "Required for a configured Evaluate service. Omit for the no-URL mock flow.", "Send the selected dropdown ID."),
         parameter("provider", text, "Exact provider ID from setup.endpoints. Omit both endpoint fields to use Evaluate’s configured endpoint resolution.", "Selected endpoint provider."),
         parameter("guardrail_id", id, "Registered Evaluate instance ID from setup.endpoints. Requires provider and target.", "Selected endpoint for this run."),
         parameter("revision", revision, "Opaque setup.revision returned by GET. A change returns 409.", "Keep this value with the pending submission.", true),
+        parameter("action", { type: "string", const: "dataset" }, "Store a named JSON array of cases in Evaluate instead of starting a run. Requires target and revision.", "Upload JSON dataset."),
+        parameter("dataset_id", id, "Evaluate dataset chosen for the run. Requires dataset_version.", "Dataset dropdown."),
+        parameter("dataset_version", count, "Published version of dataset_id.", "Dataset dropdown."),
         parameter("Idempotency-Key", { ...text, format: "uuid" }, "Client UUID reused for one logical run submission.", "Run evaluation and Retry submission.", true, "header"),
       ],
-      responses: { "202": response("Run accepted. Poll GET with run.id.", ref("IndependentEvaluationRun")), ...failures },
+      responses: { "202": response("Run accepted. Poll GET with run.id.", ref("IndependentEvaluationRun")),
+        "201": response("Dataset stored in Evaluate. Start a run with dataset_id and dataset_version.", ref("IndependentEvaluationDataset")), ...failures },
     },
   };
 }

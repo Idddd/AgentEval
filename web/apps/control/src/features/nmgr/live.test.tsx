@@ -535,48 +535,7 @@ it("shows a provider evaluation as running while the preceding operation finishe
   expect(screen.queryByText(/queued|in queue/i)).toBeNull();
   expect(screen.queryByRole("alert")).toBeNull();
 });
-it("blocks advanced JSON cases that miss a configured direction", async () => {
-  window.history.replaceState(null, "", "/v3/guardrails?role=tech#Guardrail/repository/advanced-cases");
-  const guardrail = liveEntity("advanced-cases", "Guardrail", {
-    status: "TEST READY", deployed: null, sourcePending: false, provider: "NeMo",
-    config: { scannerType: "keyword", direction: "both", content: "Medical record", versionName: "v1", versionDescription: "" },
-  });
-  serveWorkspace([guardrail], "IT Admin");
-  render(<NmgrMode />);
-  fireEvent.click(await screen.findByRole("button", { name: "Advanced JSON" }));
-  expect(screen.queryByRole("button", { name: "Add case" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Load example" })).toBeNull();
-  const cases = await screen.findByRole("textbox", { name: "Acceptance cases JSON" });
-  fireEvent.change(cases, { target: { value: JSON.stringify([{ input: "Medical record", expected: "block", phase: "input" }]) } });
-  expect(screen.getByRole("button", { name: "Run tests" }).hasAttribute("disabled")).toBe(true);
-  expect(screen.getByRole("alert").textContent).toContain("Add a blocking test case for the output direction.");
-  fireEvent.change(cases, { target: { value: JSON.stringify([
-    { input: "Medical record", expected: "block", phase: "input" },
-    { input: "Biometric data", expected: "block", phase: "output" },
-  ]) } });
-  expect(screen.getByRole("button", { name: "Run tests" }).hasAttribute("disabled")).toBe(false);
-  fireEvent.change(cases, { target: { value: JSON.stringify([{ input: "Medical record", expected: "block", phase: "output" }]) } });
-  expect(screen.getByRole("button", { name: "Run tests" }).hasAttribute("disabled")).toBe(true);
-  expect(screen.getByRole("alert").textContent).toContain("Add a blocking test case for the input direction.");
-});
-it("blocks advanced JSON cases outside a single configured direction", async () => {
-  window.history.replaceState(null, "", "/v3/guardrails?role=tech#Guardrail/repository/advanced-request");
-  const guardrail = liveEntity("advanced-request", "Guardrail", {
-    status: "TEST READY", deployed: null, sourcePending: false, provider: "NeMo",
-    config: { scannerType: "keyword", direction: "request", content: "password", versionName: "v1", versionDescription: "" },
-  });
-  serveWorkspace([guardrail], "IT Admin");
-  render(<NmgrMode />);
-  fireEvent.click(await screen.findByRole("button", { name: "Advanced JSON" }));
-  expect(screen.queryByRole("button", { name: "Add case" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Load example" })).toBeNull();
-  const cases = await screen.findByRole("textbox", { name: "Acceptance cases JSON" });
-  fireEvent.change(cases, { target: { value: JSON.stringify([{ input: "my password", expected: "block", phase: "output" }]) } });
-  expect(screen.getByRole("button", { name: "Run tests" }).hasAttribute("disabled")).toBe(true);
-  expect(screen.getByRole("alert").textContent).toContain("Remove test cases outside the configured direction (input).");
-});
-
-it("hides the mock independent evaluation and shows provider acceptance directly", async () => {
+it("removes provider acceptance tests and does not expose a mock evaluation as sign-off evidence", async () => {
   window.history.replaceState(null, "", "/v3/guardrails?role=tech#Guardrail/tests/ne-mo-live");
   const record = liveEntity("ne-mo-live", "Guardrail", {
     status: "TEST READY", deployed: null, sourcePending: false, provider: "NeMo",
@@ -587,23 +546,11 @@ it("hides the mock independent evaluation and shows provider acceptance directly
     return Response.json({ revision: 1, actor: { id: "tech", name: "Tech", role: "IT Admin", unit: "ISS" }, state: { entities: [record], audit: [] }, jobs: {}, bindings: {} });
   }));
   render(<NmgrMode />);
-  expect(await screen.findByRole("heading", { name: "Acceptance tests (required for sign-off)" })).toBeTruthy();
+  expect(await screen.findByText("ne-mo-live")).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "Acceptance tests (required for sign-off)" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Run tests" })).toBeNull();
   expect(screen.queryByRole("region", { name: "Independent evaluation" })).toBeNull();
   expect(screen.queryByText("Provider acceptance for sign-off")).toBeNull();
-});
-
-it("loads an example from the configured keywords", async () => {
-  window.history.replaceState(null, "", "/v3/guardrails?role=tech#Guardrail/repository/keyword-control");
-  const guardrail = liveEntity("keyword-control", "Guardrail", {
-    status: "TEST READY", deployed: null, sourcePending: false, provider: "NeMo",
-    config: { scannerType: "keyword", direction: "request", content: "Medical record\nBiometric data", versionName: "v1", versionDescription: "" },
-  });
-  serveWorkspace([guardrail], "IT Admin");
-  render(<NmgrMode />);
-  fireEvent.click(await screen.findByRole("button", { name: "Load example" }));
-  expect((screen.getByLabelText("Case 1 input") as HTMLInputElement).value).toContain("Medical record");
-  expect((screen.getByLabelText("Case 2 input") as HTMLInputElement).value).not.toMatch(/Medical record|Biometric data/i);
-  expect(screen.getByRole("button", { name: "Run tests" }).hasAttribute("disabled")).toBe(false);
 });
 
 it("hides terminal lifecycle records from the workbench list", async () => {

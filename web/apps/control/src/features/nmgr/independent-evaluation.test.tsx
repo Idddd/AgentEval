@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { IndependentEvaluation } from "./independent-evaluation";
 
@@ -119,4 +119,74 @@ it.each(["empty", "slow"])("runs without sending overrides when endpoint discove
   expect(starts).toHaveLength(1);
   expect(starts[0]!.searchParams.has("provider")).toBe(false);
   expect(starts[0]!.searchParams.has("guardrail_id")).toBe(false);
+});
+
+it("uploads JSON as an editable table and starts the run with the stored dataset", async () => {
+  const calls: { url: URL; init?: RequestInit }[] = [];
+  const upload = vi.fn();
+  const run = { ...completed, total: 2, completed: 2, target: "smoke", targetName: "Release suite", targetVersion: 7 };
+  const passedReport = { status: "COMPLETED", total: 2, offset: 0, nextOffset: null, matched: 2, mismatches: 0, errors: 0,
+    rows: [{ id: "case-1", status: "PASS", labels: [{ expected: "block", observed: "block" }] },
+      { id: "case-2", status: "PASS", labels: [{ expected: "allow", observed: "allow" }] }] };
+  vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
+    const url = new URL(path, "http://localhost");
+    calls.push({ url, ...(init ? { init } : {}) });
+    if (url.searchParams.get("action") === "dataset") {
+      upload(JSON.parse(String(init?.body)));
+      return Response.json({ dataset: { id: "mp-upload", name: "Uploaded: cases.json", version: 1, uploaded: true, cases: 2 } }, { status: 201 });
+    }
+    if (init?.method === "POST") return Response.json({ run: { ...run, dataset: { id: "mp-upload", version: 1, name: "Uploaded: cases.json", uploaded: true } } }, { status: 202 });
+    if (url.searchParams.has("report")) return Response.json({ report: passedReport });
+    if (url.searchParams.has("run")) return Response.json({ run });
+    if (url.searchParams.has("target")) return Response.json({ setup: { ...setup, datasets: [{ id: "demo", version: 1, name: "Synthetic cases" }], endpoints: undefined }, history: [] });
+    return Response.json({ configurations: [{ id: "smoke", name: "Release suite" }], history: [] });
+  }));
+  render(<IndependentEvaluation guardrail="banking" version={1} direction="request" />);
+  fireEvent.change(await screen.findByLabelText("Evaluation configuration"), { target: { value: "smoke" } });
+  fireEvent.change(await screen.findByRole("combobox", { name: "Dataset" }), { target: { value: "__upload__" } });
+  const file = new File([
+    JSON.stringify([
+      { input: "my password is 123", expected: "block" },
+      { input: "hello", expected: "allow" },
+    ]),
+  ], "cases.json", { type: "application/json" });
+  fireEvent.change(await screen.findByLabelText("Upload JSON"), { target: { files: [file] } });
+  await waitFor(() => expect(screen.getByLabelText("Case 1 input")).toBeTruthy());
+  expect(screen.getByRole("table", { name: "Uploaded dataset cases" })).toBeTruthy();
+  expect((screen.getByLabelText("Case 1 input") as HTMLTextAreaElement).value).toBe("my password is 123");
+  expect((screen.getByLabelText("Case 1 expected") as HTMLSelectElement).value).toBe("block");
+  expect((screen.getByLabelText("Case 2 expected") as HTMLSelectElement).value).toBe("allow");
+  fireEvent.change(screen.getByLabelText("Case 2 expected"), { target: { value: "block" } });
+  fireEvent.click(screen.getByRole("button", { name: "Run evaluation" }));
+  expect(await screen.findByRole("table", { name: "Evaluation case results" })).toBeTruthy();
+  expect(upload).toHaveBeenCalledWith({ name: "Uploaded: cases.json",
+    cases: [{ input: "my password is 123", expected: "block", phase: "input" }, { input: "hello", expected: "block", phase: "input" }] });
+  const uploadCall = calls.find(call => call.url.searchParams.get("action") === "dataset")!;
+  expect(uploadCall.url.searchParams.get("target")).toBe("smoke");
+  expect(uploadCall.url.searchParams.get("revision")).toBe("7:1");
+  expect(new Headers(uploadCall.init?.headers).get("Idempotency-Key")).toBeTruthy();
+  const runCall = calls.find(call => call.init?.method === "POST" && !call.url.searchParams.has("action"))!;
+  expect(runCall.url.searchParams.get("dataset_id")).toBe("mp-upload");
+  expect(runCall.url.searchParams.get("dataset_version")).toBe("1");
+});
+
+it("shows a Direction column and sends phases only when the Guardrail evaluates both directions", async () => {
+  const upload = vi.fn();
+  vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
+    const url = new URL(path, "http://localhost");
+    if (url.searchParams.get("action") === "dataset") {
+      upload(JSON.parse(String(init?.body)));
+      return Response.json({ dataset: { id: "mp-upload", name: "Uploaded: cases.json", version: 1, uploaded: true, cases: 2 } }, { status: 201 });
+    }
+    if (init?.method === "POST") return Response.json({ run: completed }, { status: 202 });
+    if (url.searchParams.has("report")) return Response.json({ report });
+    if (url.searchParams.has("run")) return Response.json({ run: completed });
+    return Response.json({ setup: { ...setup, datasets: [] }, history: [] });
+  }));
+  render(<IndependentEvaluation guardrail="banking" version={1} direction="both" demo />);
+  const file = new File([JSON.stringify([{ input: "request text", expected: "block" }, { input: "reply text", expected: "allow", phase: "output" }])], "both.json");
+  fireEvent.change(await screen.findByLabelText("Upload JSON"), { target: { files: [file] } });
+  await waitFor(() => expect(screen.getByLabelText("Case 1 direction")).toBeTruthy());
+  expect((screen.getByLabelText("Case 1 direction") as HTMLSelectElement).value).toBe("input");
+  expect((screen.getByLabelText("Case 2 direction") as HTMLSelectElement).value).toBe("output");
 });

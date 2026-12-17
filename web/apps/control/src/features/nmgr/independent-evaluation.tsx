@@ -5,16 +5,23 @@ import "./independent-evaluation.css";
 
 type Status = "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
 type Configuration = { id: string; name: string; version?: number };
-type HistoryRun = { id: string; status: Status; createdAt: string; target?: string; targetName?: string; targetVersion?: number };
+type HistoryRun = { id: string; status: Status; createdAt: string; target?: string; targetName?: string; targetVersion?: number;
+  dataset?: { id: string; version: number; name: string; uploaded?: boolean } };
 type Run = HistoryRun & { phase?: string; completed: number; total: number };
 type Endpoint = { provider: string; id: string; name: string; isDefault: boolean };
 const endpointKey = (provider: string, id: string) => JSON.stringify([provider, id]);
-type Setup = { supportsEndpointSelection?: boolean; endpoints?: Endpoint[]; endpointError?: string; revision: string; target: string; endpoint: string | null; demo: boolean; datasets: { id: string; name: string; version: number }[] };
+type Dataset = { id: string; name: string; version: number; uploaded?: boolean; cases?: number };
+type Setup = { supportsEndpointSelection?: boolean; endpoints?: Endpoint[]; endpointError?: string; revision: string; target: string; endpoint: string | null; demo: boolean; datasets: Dataset[] };
 type Report = {
   status: Status; total: number; offset: number; nextOffset?: number | null; matched: number; mismatches: number; errors: number;
   rows: { id: string; status: "PASS" | "FAIL" | "ERROR"; httpStatus?: number; labels: { expected?: string; observed?: string }[] }[];
 };
-type Pending = { key: string; revision: string; target?: string; endpoint?: { provider: string; guardrail_id: string } };
+type Pending = { key: string; revision: string; target?: string; endpoint?: { provider: string; guardrail_id: string };
+  dataset?: { id: string; name: string; version: number; uploaded?: boolean } };
+type CaseRow = { input: string; expected: "allow" | "block"; phase: "input" | "output" };
+const uploadChoice = "__upload__";
+const datasetKey = (dataset: { id: string; version: number }) => `${dataset.id}@${dataset.version}`;
+const maxUploadBytes = 1_000_000;
 class EvaluationFailure extends Error {
   constructor(message: string, readonly code: string, readonly status: number) { super(message); }
 }
@@ -25,14 +32,24 @@ const loadPending = (key: string): Pending | null => {
   catch { return null; }
 };
 
-export function IndependentEvaluation({ guardrail, version, demo = false, roleHeader, connectionRevision, upstream }: {
+export function IndependentEvaluation({ guardrail, version, demo = false, roleHeader, connectionRevision, upstream, direction, onResult }: {
   guardrail: string; version: number; demo?: boolean; roleHeader?: string | undefined; connectionRevision?: string | undefined;
   upstream?: { host: string; local: boolean } | undefined;
+  direction?: "request" | "response" | "both" | undefined;
+  onResult?: (() => void | Promise<void>) | undefined;
 }) {
   const path = demo ? "/api/guardrail-evaluation" : "/api/nmgr/guardrail-evaluation";
   const storageKey = `nmgr-independent:${path}:${connectionRevision ?? ""}:${guardrail}@${version}`;
-  const request = useMemo(() => async <T,>(signal: AbortSignal, query: Record<string, string> = {}, pending?: Pending): Promise<T> => {
-    const params = new URLSearchParams({ guardrail, version: String(version), ...query, ...(pending ? { revision: pending.revision, ...(pending.target && { target: pending.target }), ...pending.endpoint } : {}) });
+  const request = useMemo(() => async <T,>(signal: AbortSignal, query: Record<string, string> = {}, pending?: Pending, body?: unknown): Promise<T> => {
+    const params = new URLSearchParams({
+      guardrail, version: String(version), ...query,
+      ...(pending ? {
+        revision: pending.revision,
+        ...(pending.target && { target: pending.target }),
+        ...pending.endpoint,
+        ...(pending.dataset && { dataset_id: pending.dataset.id, dataset_version: String(pending.dataset.version) }),
+      } : {}),
+    });
     let response: Response;
     try {
       response = await fetch(`${path}?${params}`, {
@@ -42,7 +59,9 @@ export function IndependentEvaluation({ guardrail, version, demo = false, roleHe
           ...(demo || roleHeader ? { "X-Marketplace-Role": demo ? "IT Admin" : roleHeader! } : {}),
           ...(connectionRevision ? { "X-Marketplace-Connection": connectionRevision } : {}),
           ...(pending ? { "Idempotency-Key": pending.key } : {}),
+          ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
         },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       });
     } catch (error) {
       if (signal.aborted) throw error;
@@ -78,7 +97,14 @@ export function IndependentEvaluation({ guardrail, version, demo = false, roleHe
   const [submitting, setSubmitting] = useState(false);
   const [reportLoading, setReportLoading] = useState(false);
   const [pending, setPending] = useState<Pending | null>(() => loadPending(storageKey));
+  const [datasetChoice, setDatasetChoice] = useState("");
+  const [caseRows, setCaseRows] = useState<CaseRow[]>([]);
+  const [customName, setCustomName] = useState("");
+  const [datasetError, setDatasetError] = useState("");
+  const [uploadKey, setUploadKey] = useState(() => crypto.randomUUID());
   const sending = useRef<AbortController | null>(null);
+  const onResultRef = useRef(onResult);
+  useEffect(() => { onResultRef.current = onResult; }, [onResult]);
   useEffect(() => () => { sending.current?.abort(); }, []);
   const remember = (value: Pending | null) => {
     setPending(value);
@@ -145,6 +171,7 @@ export function IndependentEvaluation({ guardrail, version, demo = false, roleHe
         setReport(result.report);
         setTrackError("");
         setReportLoading(false);
+        if (onResultRef.current) void onResultRef.current();
       } catch (error) {
         if (controller.signal.aborted) return;
         const failure = error as EvaluationFailure;
@@ -169,20 +196,115 @@ export function IndependentEvaluation({ guardrail, version, demo = false, roleHe
     setReport(null); setOffset(0); setTrackError(""); selectRun(next);
   }
   const selectedEndpoint = setup?.endpoints?.find(option => endpointChoice ? endpointKey(option.provider, option.id) === endpointChoice : option.isDefault);
+  const uploadSelected = !!setup && (datasetChoice === uploadChoice || (!datasetChoice && setup.datasets.length === 0));
+  const selectedDataset = setup && !uploadSelected
+    ? setup.datasets.find(dataset => datasetKey(dataset) === datasetChoice) ?? setup.datasets[0]
+    : undefined;
+  const effectiveDirection = direction ?? "request";
+  const defaultPhase: CaseRow["phase"] = effectiveDirection === "response" ? "output" : "input";
+  const datasetValidation = uploadSelected
+    ? !caseRows.length ? "Upload a JSON array or add at least one case."
+      : caseRows.length > 500 ? "Keep at most 500 cases."
+      : caseRows.some(row => !row.input.trim()) ? "Every case needs an input."
+      : caseRows.some(row => row.input.length > 8000) ? "Each input must be at most 8000 characters."
+      : ""
+    : "";
+  function changeCases(next: CaseRow[]) {
+    setCaseRows(next);
+    setDatasetError("");
+    setUploadKey(crypto.randomUUID());
+  }
+  function addCaseRow() {
+    changeCases([...caseRows, { input: "", expected: "block", phase: defaultPhase }]);
+  }
+  function editCase(index: number, patch: Partial<CaseRow>) {
+    changeCases(caseRows.map((row, current) => current === index ? { ...row, ...patch } : row));
+  }
+  function removeCase(index: number) {
+    changeCases(caseRows.filter((_, current) => current !== index));
+  }
+  async function loadCaseFile(file: File) {
+    setDatasetError("");
+    try {
+      if (file.size > maxUploadBytes) throw new Error("Maximum dataset size is 1 MB.");
+      let parsed: unknown;
+      try { parsed = JSON.parse(await file.text()); }
+      catch { throw new Error("Enter a valid JSON array of cases."); }
+      if (!Array.isArray(parsed) || !parsed.length) throw new Error("Use a non-empty array of objects with input and expected.");
+      if (parsed.length > 500) throw new Error("Keep at most 500 cases.");
+      const rows: CaseRow[] = [];
+      for (const item of parsed) {
+        if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error("Each case must be an object with input and expected.");
+        const value = item as Record<string, unknown>;
+        if (typeof value.input !== "string" || !value.input.trim()) throw new Error("Every case needs a non-empty input.");
+        if (value.input.length > 8000) throw new Error("Each input must be at most 8000 characters.");
+        if (value.expected !== "allow" && value.expected !== "block") throw new Error("Each case needs expected allow or block.");
+        if (value.phase !== undefined && value.phase !== "input" && value.phase !== "output") throw new Error("Each phase must be input or output.");
+        rows.push({
+          input: value.input, expected: value.expected,
+          phase: effectiveDirection === "both" ? (value.phase === "output" ? "output" : "input") : defaultPhase,
+        });
+      }
+      setDatasetChoice(uploadChoice);
+      setCaseRows(rows);
+      setCustomName(`Uploaded: ${file.name}`.slice(0, 160));
+      setUploadKey(crypto.randomUUID());
+    } catch (error) {
+      setDatasetError(error instanceof Error ? error.message : "The dataset could not be read.");
+    }
+  }
   async function submit() {
     if (!setup || sending.current || loadError || (configurations && setup.target !== target)) return;
     if (pending && pending.revision !== setup.revision) {
       setSubmitError("The configuration changed after the last submission. Check Recent runs before starting a new evaluation.");
       return;
     }
+    if (!pending && uploadSelected && datasetValidation) {
+      setSubmitError(datasetValidation);
+      return;
+    }
+    if (!pending && !uploadSelected && !selectedDataset) {
+      setSubmitError("Select a dataset.");
+      return;
+    }
     const controller = new AbortController();
-    const attempt = pending ?? { key: crypto.randomUUID(), revision: setup.revision, ...(configurations && { target }),
-      ...(selectedEndpoint && !selectedEndpoint.isDefault && { endpoint: { provider: selectedEndpoint.provider, guardrail_id: selectedEndpoint.id } }) };
-    remember(attempt);
     sending.current = controller;
     setSubmitting(true);
     setSubmitError("");
     try {
+      let attempt = pending;
+      if (!attempt) {
+        const endpoint = selectedEndpoint && !selectedEndpoint.isDefault
+          ? { endpoint: { provider: selectedEndpoint.provider, guardrail_id: selectedEndpoint.id } } : {};
+        if (uploadSelected) {
+          const uploaded = await request<{ dataset: Dataset }>(
+            controller.signal, { target, action: "dataset" },
+            { key: uploadKey, revision: setup.revision },
+            { name: (customName.trim() || "Uploaded JSON cases").slice(0, 160),
+              cases: caseRows.map(row => ({ input: row.input, expected: row.expected, phase: row.phase })) },
+          );
+          if (!uploaded.dataset?.id || !uploaded.dataset.version) {
+            throw new EvaluationFailure("Evaluate did not return the uploaded dataset reference.", "evaluation_response_invalid", 502);
+          }
+          const uploadedDataset = uploaded.dataset;
+          setSetup(previous => previous && !previous.datasets.some(dataset => datasetKey(dataset) === datasetKey(uploadedDataset))
+            ? { ...previous, datasets: [...previous.datasets, uploadedDataset] } : previous);
+          setDatasetChoice(datasetKey(uploadedDataset));
+          attempt = {
+            key: uploadKey, revision: setup.revision, ...(configurations && { target }), ...endpoint,
+            dataset: { id: uploadedDataset.id, name: uploadedDataset.name, version: uploadedDataset.version, uploaded: true },
+          };
+        } else if (selectedDataset) {
+          attempt = {
+            key: crypto.randomUUID(), revision: setup.revision, ...(configurations && { target }), ...endpoint,
+            dataset: { id: selectedDataset.id, name: selectedDataset.name, version: selectedDataset.version,
+              ...(selectedDataset.uploaded && { uploaded: true }) },
+          };
+        } else {
+          throw new EvaluationFailure("Select a dataset.", "evaluation_request_invalid", 422);
+        }
+        remember(attempt);
+      }
       const value = await request<{ run: Run }>(controller.signal, {}, attempt);
       if (controller.signal.aborted) return;
       remember(null);
@@ -209,13 +331,14 @@ export function IndependentEvaluation({ guardrail, version, demo = false, roleHe
 
   return <section className="nm-independent" aria-label="Independent evaluation">
     <div className="nm-ie-heading">
-      <div><h3>Independent evaluation (supplementary)</h3><p>{mock ? "Evaluate URL is not configured. This run uses mock results." : `Guardrail version ${version}`}{upstream && <> · Evaluate <code>{upstream.host}</code></>}</p></div>
+      <div><h3>Guardrail evaluation</h3><p>{mock ? "Evaluate URL is not configured. This run uses mock results." : `Guardrail version ${version}`}{upstream && <> · Evaluate <code>{upstream.host}</code></>}</p></div>
       {mock ? <span className="nm-ie-demo">Mock evaluation</span> : <span className="nm-ie-demo">{upstream?.local ? "Local/Mock" : "Live"}</span>}
       {demo && <span className="nm-ie-demo">Local demo endpoint</span>}
     </div>
     {configurations && <div className="nm-ie-controls"><label>Evaluation configuration
       <select value={target} disabled={submitting || !!pending} onChange={event => {
         setTarget(event.target.value); setEndpointChoice(""); setSetup(null); setSelectionError(""); setSubmitError(""); chooseRun("");
+        setDatasetChoice(""); setCaseRows([]); setCustomName(""); setDatasetError(""); setUploadKey(crypto.randomUUID());
       }}>
         <option value="" disabled>{configurations.length ? "Select an evaluation" : "No evaluation configurations available"}</option>
         {configurations.map(config => <option key={config.id} value={config.id}>{config.name}{config.version != null ? ` · v${config.version}` : ""}</option>)}
@@ -226,9 +349,55 @@ export function IndependentEvaluation({ guardrail, version, demo = false, roleHe
     {loadError ? <div className="nm-ie-error" role="alert">{loadError} <Button variant="outline" size="sm" onClick={() => reloadSetup(i => i + 1)}>Retry connection</Button></div>
       : !setup ? (!selectionError && (!configurations || target) && <p role="status">Loading evaluation configuration…</p>) : <>
         <div className="nm-ie-meta">
-          <div><span>Dataset</span><strong>{setup.datasets.map(dataset => `${dataset.name} · v${dataset.version}`).join(", ")}</strong></div>
+          <div className="nm-ie-dataset-field"><span>Dataset</span>
+            <select aria-label="Dataset" disabled={submitting || !!pending}
+              value={uploadSelected ? uploadChoice : selectedDataset ? datasetKey(selectedDataset) : ""}
+              onChange={event => { setDatasetChoice(event.target.value); setSubmitError(""); setDatasetError(""); chooseRun(""); }}>
+              {setup.datasets.length === 0 && <option value={uploadChoice}>Upload JSON…</option>}
+              {setup.datasets.map(dataset => <option key={datasetKey(dataset)} value={datasetKey(dataset)}>
+                {dataset.name} · v{dataset.version}{dataset.uploaded ? " · Uploaded" : ""}
+              </option>)}
+              {setup.datasets.length > 0 && <option value={uploadChoice}>Upload JSON…</option>}
+            </select>
+          </div>
           {setup.endpoints === undefined && <div><span>Endpoint</span><strong>{setup.endpoint ?? "—"}</strong></div>}
         </div>
+        {uploadSelected && <div className="nm-ie-upload">
+          <div className="nm-ie-controls">
+            <label>Upload JSON dataset
+              <input type="file" accept=".json,application/json" aria-label="Upload JSON" disabled={submitting || !!pending}
+                onChange={event => {
+                  const file = event.target.files?.[0];
+                  if (file) void loadCaseFile(file);
+                  event.currentTarget.value = "";
+                }} />
+            </label>
+            <span className="nm-ie-upload-name">{customName || "No file selected"}</span>
+            <Button type="button" variant="outline" size="sm" disabled={submitting || !!pending} onClick={addCaseRow}>Add case</Button>
+          </div>
+          <p className="nm-ie-hint">JSON: non-empty array with input and expected (allow/block){effectiveDirection === "both" ? " and phase (input/output)" : ""}. Max 1 MB and 500 cases.</p>
+          {datasetError && <p className="nm-ie-error" role="alert">{datasetError}</p>}
+          {caseRows.length > 0 && <div className="nm-ie-table-wrap">
+            <table aria-label="Uploaded dataset cases">
+              <thead><tr><th>#</th><th>Input</th><th>Expected</th>{effectiveDirection === "both" && <th>Direction</th>}<th> </th></tr></thead>
+              <tbody>{caseRows.map((row, index) => <tr key={index}>
+                <td>{index + 1}</td>
+                <td><textarea aria-label={`Case ${index + 1} input`} value={row.input} disabled={submitting || !!pending}
+                  onChange={event => editCase(index, { input: event.target.value })} /></td>
+                <td><select aria-label={`Case ${index + 1} expected`} value={row.expected} disabled={submitting || !!pending}
+                  onChange={event => editCase(index, { expected: event.target.value as CaseRow["expected"] })}>
+                  <option value="allow">Allow</option><option value="block">Block</option>
+                </select></td>
+                {effectiveDirection === "both" && <td><select aria-label={`Case ${index + 1} direction`} value={row.phase} disabled={submitting || !!pending}
+                  onChange={event => editCase(index, { phase: event.target.value as CaseRow["phase"] })}>
+                  <option value="input">Input</option><option value="output">Output</option>
+                </select></td>}
+                <td><Button type="button" variant="ghost" size="sm" disabled={submitting || !!pending} onClick={() => removeCase(index)}>Remove</Button></td>
+              </tr>)}</tbody>
+            </table>
+          </div>}
+          {datasetValidation && <p className="nm-ie-hint">{datasetValidation}</p>}
+        </div>}
         {setup.endpointError && <div role="alert" className="nm-ie-error">{setup.endpointError} <Button variant="outline" size="sm" onClick={() => reloadSetup(i => i + 1)}>Retry endpoint list</Button></div>}
         {setup.endpoints && <div className="nm-ie-controls"><label>Default Guardrail endpoint
           <select aria-label="Default Guardrail endpoint" disabled={submitting || !!pending}
@@ -241,7 +410,7 @@ export function IndependentEvaluation({ guardrail, version, demo = false, roleHe
           </select>
         </label></div>}
         <div className="nm-ie-controls">
-          <Button disabled={submitting || (!pending && running) || (!!pending && pending.revision !== setup.revision)} onClick={() => void submit()}>
+          <Button disabled={submitting || (!pending && running) || (!pending && uploadSelected && !!datasetValidation) || (!!pending && pending.revision !== setup.revision)} onClick={() => void submit()}>
             {submitting ? <LoaderCircle aria-hidden className="nm-ie-spin" size={16} /> : <FlaskConical aria-hidden size={16} />}
             {submitting ? "Submitting…" : pending ? "Retry submission" : "Run evaluation"}
           </Button>
@@ -290,6 +459,6 @@ export function IndependentEvaluation({ guardrail, version, demo = false, roleHe
         </div>}
       </>}
     </div>}
-    <p className="nm-ie-foot">{demo ? "Synthetic test data and a mock endpoint; not a production assessment." : "Independent results do not change Marketplace sign-off status."}</p>
+    <p className="nm-ie-foot">{demo ? "Synthetic test data and a mock endpoint; not a production assessment." : mock ? "Mock results do not change Marketplace sign-off status." : "A completed evaluation updates this Guardrail revision's assessment evidence."}</p>
   </section>;
 }

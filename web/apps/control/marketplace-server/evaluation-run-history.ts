@@ -9,6 +9,9 @@ type StoredRun = {
   targetName: string;
   targetVersion: number;
   configRevision: string;
+  dataset?: { id: string; version: number; name: string; uploaded?: boolean | undefined };
+  configurationRevision?: number;
+  evidenceRecorded?: boolean;
 };
 
 const digest = (parts: string[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
@@ -27,8 +30,12 @@ export class EvaluationRunHistory {
       const entries = await this.recent();
       const existing = await this.find(run.id);
       // A late poll or replayed submission must not roll a terminal result back to RUNNING.
-      const latest = existing && existing.status !== "RUNNING" ? existing : run;
-      if (!existing || existing.status !== latest.status) await this.db.writeDocument(this.key(run.id), latest);
+      const latest = existing && existing.status !== "RUNNING"
+        ? { ...existing, ...run, status: existing.status,
+            ...(existing.evidenceRecorded || run.evidenceRecorded ? { evidenceRecorded: true } : {}) }
+        : run;
+      if (!existing || JSON.stringify(existing) !== JSON.stringify(latest))
+        await this.db.writeDocument(this.key(run.id), latest);
       const recent = [latest, ...entries.filter(item => item.id !== run.id)]
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 12);
       await this.db.writeDocument(this.index, recent);

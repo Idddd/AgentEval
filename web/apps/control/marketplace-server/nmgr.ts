@@ -554,6 +554,46 @@ export class NmgrService {
     const passed = run.status === "passed" && complete && results.length > 0 && results.every(r => r.passed);
     e.runs = [{ id: run.id, version: e.version, configurationRevision: e.configurationRevision ?? 0, base: e.deployed, dataset: job.dataset ?? `NeMo ${job.phase}`, passed, start: job.started, end: now(), cases: results.length, tester: "IT Admin", evidence: { source: "NeMo", status: run.status, results, failureReason: run.failureReason ?? null } }, ...e.runs.filter(r => r.id !== run.id)];
   }
+  async recordExternalEvaluation(actor: NmgrActor, input: {
+    guardrail: string; version: number; configurationRevision: number; runId: string;
+    dataset: string; passed: boolean; status: string; cases: number;
+    results: Array<{ caseId: string; passed: boolean; actualDecision?: string | undefined; reason?: string | undefined }>;
+    startedAt?: string | undefined; endedAt?: string | undefined;
+  }): Promise<{ recorded: boolean; reason?: string }> {
+    if (actor.role !== "IT Admin") return { recorded: false, reason: "role" };
+    return this.db.exclusive(async () => {
+      const doc = await this.load();
+      const e = doc.state.entities.find(item => item.id === input.guardrail && item.version === input.version && item.kind === "Guardrail" && !item.imported);
+      if (!e) return { recorded: false, reason: "missing" };
+      if ((e.configurationRevision ?? 0) !== input.configurationRevision) return { recorded: false, reason: "configuration_changed" };
+      if (!["TEST READY", "TEST FAILED", "TEST PASSED"].includes(e.status)) return { recorded: false, reason: "status" };
+      if (e.runs.some(run => run.id === input.runId)) return { recorded: true };
+      const passed = input.passed;
+      e.runs = [{
+        id: input.runId,
+        version: e.version,
+        configurationRevision: e.configurationRevision ?? 0,
+        base: e.deployed,
+        dataset: input.dataset.slice(0, 160),
+        passed,
+        start: input.startedAt ?? now(),
+        end: input.endedAt ?? now(),
+        cases: input.cases,
+        tester: "IT Admin",
+        evidence: {
+          source: "Evaluate",
+          status: input.status,
+          results: input.results,
+          failureReason: passed ? null : input.status === "COMPLETED"
+            ? "One or more cases did not match." : "The evaluation run did not complete successfully.",
+        },
+      }, ...e.runs.filter(run => run.id !== input.runId)];
+      e.status = passed ? "TEST PASSED" : "TEST FAILED";
+      this.audit(doc, e, actor, `evaluation ${passed ? "passed" : "failed"} via Evaluate · Dataset: ${input.dataset}`.slice(0, 500));
+      await this.save(doc, e.id);
+      return { recorded: true };
+    });
+  }
   private released(doc: NmgrDocument, e: Entity, job: NmgrJob, b: NmgrBinding) {
     e.deployed = e.version; e.deployedAt = now(); e.deployedRefs = [...e.refs]; e.status = "DEPLOYED";
     b.released = true; job.status = "done";

@@ -14,7 +14,7 @@ import { dashboardTelemetry } from "./nmgr-dashboard";
 import { profileProtectionMode } from "./nmgr-dashboard-mode";
 import { nmgrRestApi, type DashboardRequest } from "./nmgr-rest-api";
 import { currentActorPath, restBase } from "./nmgr-rest-contract";
-import { EvaluationError, guardrailEvaluation } from "./guardrail-evaluation";
+import { EvaluationError, guardrailEvaluation, type EvaluationAcceptance } from "./guardrail-evaluation";
 import { browserOriginsDocument, browserOriginsPath, browserOriginsSchema, browserOriginsStatus, crossOriginResource, deploymentBrowserOrigins } from "./nmgr-browser-origins";
 import { isTerminalStatus } from "../src/features/nmgr/model";
 
@@ -198,7 +198,11 @@ async function nmgrWorkspaceApi(request: Request, env: NodeJS.ProcessEnv, fetche
           throw new EvaluationError(404, "evaluation_guardrail_missing", "The implemented guardrail revision was not found.");
         if (write && !input.target && job && (job.status === "pending" || job.status === "uncertain" || job.inflight || job.purpose === "draft-sync" && job.status !== "done"))
           throw new EvaluationError(409, "evaluation_guardrail_pending", "Wait for the Guardrail revision to finish synchronizing before starting an evaluation.");
-        return { provider: item.provider, workspace: config.workspace, database };
+        return {
+          provider: item.provider, workspace: config.workspace, database,
+          configurationRevision: item.configurationRevision ?? 0,
+          record: (value: EvaluationAcceptance) => service.recordExternalEvaluation(actor, value),
+        };
       }, fetcher);
     }
     // Dashboard reads and approvals use the caller's NeMo permissions in strict mode.
