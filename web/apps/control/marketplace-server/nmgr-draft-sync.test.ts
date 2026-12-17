@@ -88,6 +88,14 @@ it("creates Profile on Save and preserves its ID through approval and release se
   const p = { ...draft, id: "sync-profile", kind: "Profile", refs: [draft.id] };
   const s = await f.service.command(user, { type: "create", requestId: crypto.randomUUID(), draft: p }, f.remote);
   expect(f.profiles.size).toBe(1); const id = s.bindings["sync-profile@1"]!.guardrailId;
+  const evaluated = (await f.db.readDocument<NmgrDocument>("nmgr:test"))!;
+  const profile = evaluated.state.entities.find(entity => entity.id === p.id)!;
+  profile.status = "TEST PASSED";
+  profile.runs = [{ id: "profile-eval", version: profile.version, configurationRevision: profile.configurationRevision ?? 0, base: null,
+    dataset: "Profile acceptance suite", passed: true, start: new Date().toISOString(), end: new Date().toISOString(), cases: 1, tester: "IT Admin",
+    evidence: { source: "NeMo", status: "passed", results: [{ caseId: "case-1", passed: true }], failureReason: null },
+    report: { metrics: { accuracy: 100, precision: 1, recall: 1, f1: 1, falsePositiveRate: 0, p95LatencyMs: 5 }, guardrailBreakdown: [], interaction: { multipleMatches: 0, conflictingActions: 0, coverageGaps: 0, falsePositives: 0 } } }];
+  await f.db.writeDocument("nmgr:test", evaluated);
   await f.command(user, { type: "action", id: p.id, action: "request" });
   await f.command(approver, { type: "action", id: p.id, action: "approve" });
   const approved = await f.command(tech, { type: "action", id: p.id, action: "deploy" });

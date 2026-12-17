@@ -168,7 +168,7 @@ function ShellContent({
             <SidebarGroup>
               <SidebarGroupContent>
                 <SidebarMenu>
-                  {[...workbenchNavigation[role], ...(enableMeasure && !identity ? [{ kind: "Profile" as const, view: "measure" as const, label: "Measure" }] : []), ...(identity && role === "IT Admin" ? [{ kind: "Profile" as const, view: "deploy" as const, label: "Profile Deployment" }] : [])].filter((item) => item.view !== "enforce").map((item) =>
+                  {[...workbenchNavigation[role], ...(enableMeasure && !identity ? [{ kind: "Profile" as const, view: "measure" as const, label: "Measure" }] : [])].filter((item) => item.view !== "enforce").map((item) =>
                     nav(
                       item.kind,
                       item.view,

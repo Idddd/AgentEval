@@ -11,7 +11,7 @@ export function toDraft(e: Entity) {
 export function LiveForm({ kind, initial, mode, state, controlUnit, approvers, busy, onCancel, onSave, embedded = false }: {
   kind: Kind; initial?: Entity | undefined; mode: string; state: State;
   sources: Array<"NeMo" | "F5">; controlUnit: string; approvers?: string[]; busy: boolean;
-  onCancel: () => void; onSave: (draft: ReturnType<typeof toDraft>) => Promise<void>;
+  onCancel: () => void; onSave: (draft: ReturnType<typeof toDraft>, intent?: "save" | "request-evaluation") => Promise<void>;
   embedded?: boolean;
 }) {
   const approverOptions = [...new Set([...(approvers?.length ? approvers : ["Control Unit Approver"]), ...(initial?.approver ? [initial.approver] : [])])];
@@ -21,7 +21,7 @@ export function LiveForm({ kind, initial, mode, state, controlUnit, approvers, b
   const selectedGuard = guards.find(e => draft.refs.includes(e.id));
   const profileSource = initial ? initial.provider ?? "NeMo" : selectedGuard ? selectedGuard.provider ?? "NeMo" : undefined;
   return <section className={embedded ? undefined : "nm-card nm-padding nm-request-page"}>
-    <form className={`nm-form nm-create-form nm-create-${kind.toLowerCase()}`} onSubmit={event => { event.preventDefault(); if (!busy) void onSave(draft); }}>
+    <form className={`nm-form nm-create-form nm-create-${kind.toLowerCase()}`} onSubmit={event => { event.preventDefault(); if (!busy) { if (kind === "Profile") void onSave(draft, "request-evaluation"); else void onSave(draft); } }}>
       <fieldset disabled={busy} className="nm-live-form-fields">
         {mode === "revise" && <p className="nm-callout">Save as revision {(initial?.version ?? 0) + 1}. The published revision stays active until this revision is approved and released.</p>}
         <label>{kind} Name<Input aria-label="Name" value={draft.name} maxLength={100} required placeholder={kind === "Guardrail" ? "e.g. Customer Support - Confidential Marker Filter" : "e.g. Customer Service Assistant"} onChange={e => setDraft({ ...draft, name: e.target.value })} /></label>
@@ -39,7 +39,12 @@ export function LiveForm({ kind, initial, mode, state, controlUnit, approvers, b
               {guards.filter(e => `${e.name} ${e.id}`.toLowerCase().includes(guardQuery.toLowerCase())).map(e => <div className="nm-guardrail-picker-card rounded-lg border p-3" key={e.id}><label className="nm-check"><input type="checkbox" checked={draft.refs.includes(e.id)} disabled={!!profileSource && (e.provider ?? "NeMo") !== profileSource} onChange={event => setDraft({ ...draft, refs: event.target.checked ? [...draft.refs, e.id] : draft.refs.filter(id => id !== e.id) })} />{e.name}{e.mandatory && <span className="nm-badge">Mandatory</span>}</label><p className="nm-muted">Published {e.imported ? e.imported.publishedVersion ?? `in ${e.provider ?? "NeMo"}` : `v${e.deployed}`} · {e.provider ?? "NeMo"} · {e.location}</p><p className="nm-muted">{e.description}</p></div>)}
             </div>
           </fieldset>}
-        <div className="nm-actions"><Button type="button" variant="outline" onClick={onCancel}>Cancel</Button><Button type="submit">{busy ? "Saving…" : "Save"}</Button></div>
+        <div className="nm-actions"><Button type="button" variant="outline" onClick={onCancel}>Cancel</Button>
+          {kind === "Profile" ? <>
+            <Button type="button" variant="outline" disabled={busy} onClick={() => { if (!busy) void onSave(draft, "save"); }}>Save Draft</Button>
+            <Button type="submit" disabled={busy}>{busy ? "Saving…" : "Save & Request Evaluation"}</Button>
+          </> : <Button type="submit" disabled={busy}>{busy ? "Saving…" : "Save"}</Button>}
+        </div>
       </fieldset>
     </form>
   </section>;

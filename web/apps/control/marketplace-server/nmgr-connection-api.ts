@@ -101,6 +101,7 @@ function revision(env: NodeJS.ProcessEnv) {
         env.MARKETPLACE_NEMO_TLS,
         env.MARKETPLACE_F5_TLS,
         env.MARKETPLACE_EVALUATION_TLS,
+        env.MARKETPLACE_EVALUATION_EXECUTION_MODE,
         env.MARKETPLACE_WORKSPACE_ID,
         env.MARKETPLACE_F5_ENABLED,
         env.F5_API_URL,
@@ -142,6 +143,7 @@ function state(effective: NodeJS.ProcessEnv, saved: ConnectionSettings | null) {
       nemoTls: effective.MARKETPLACE_V3_DEMO === "true" ? effective.MARKETPLACE_NEMO_TLS : "verify",
       f5Tls: effective.MARKETPLACE_V3_DEMO === "true" ? effective.MARKETPLACE_F5_TLS : "verify",
       evaluationTls: effective.MARKETPLACE_V3_DEMO === "true" ? effective.MARKETPLACE_EVALUATION_TLS : "verify",
+      evaluationExecutionMode: effective.MARKETPLACE_V3_DEMO === "true" ? effective.MARKETPLACE_EVALUATION_EXECUTION_MODE : "real",
       databaseTls: effective.MARKETPLACE_DB_TLS === "true" ? "true" : "url",
       caMode: effective.MARKETPLACE_CONNECTION_CA_MODE || "deployment",
       f5Mode:
@@ -337,7 +339,9 @@ export async function connectionApi(
           input = Object.fromEntries(Object.entries(parsed.settings ?? {}).filter(([key]) => probeFields[target!].includes(key)));
         } else {
           input = connectionSettingsSchema.parse(payload);
-          if (evaluationOnly && (!input.evaluationUrl || Object.keys(input).some(key => key !== "evaluationUrl" && key !== "evaluationTls"))) throw new Error("Expected only the Evaluate URL");
+          if (evaluationOnly && ((!input.evaluationUrl && (!input.evaluationExecutionMode || input.evaluationTls || input.evaluationUrl !== undefined)) ||
+            Object.keys(input).some(key => !["evaluationUrl", "evaluationTls", "evaluationExecutionMode"].includes(key))))
+            throw new Error("Expected Evaluate settings");
         }
       } catch (error) {
         if (backup) {
@@ -347,7 +351,7 @@ export async function connectionApi(
         throw new DeploymentError(
           "runtime",
           "connection_fields_invalid",
-          evaluationOnly ? "Provide an Evaluate URL and optionally its certificate verification mode." : "Provide valid connection fields from this page. Workspace ID allows 1–24 lowercase letters, numbers or hyphens.",
+          evaluationOnly ? "Provide an Evaluate URL with optional certificate verification, or an execution mode (real or mock)." : "Provide valid connection fields from this page. Workspace ID allows 1–24 lowercase letters, numbers or hyphens.",
           evaluationOnly ? ["MARKETPLACE_EVALUATION_URL"] : ["GUARD_API_URL", "GUARD_API_TOKEN", "MARKETPLACE_DATABASE_URL"],
           422,
         );
@@ -378,12 +382,13 @@ export async function connectionApi(
         if (request.method === "DELETE") {
           delete candidate.evaluationUrl;
           delete candidate.evaluationTls;
-        } else {
-          candidate.evaluationUrl = input.evaluationUrl!.trim();
+        } else if (input.evaluationUrl) {
+          candidate.evaluationUrl = input.evaluationUrl.trim();
           if (input.evaluationTls) candidate.evaluationTls = input.evaluationTls;
         }
-        const effective = connectionEnvironment(request, env, candidate);
-        if (request.method === "POST") {
+        if (input.evaluationExecutionMode) candidate.evaluationExecutionMode = input.evaluationExecutionMode;
+        const effective = connectionEnvironment(request, env, candidate, !input.evaluationUrl);
+        if (input.evaluationUrl) {
           const transport = connectionTransport(effective, fetcher);
           try {
             const failure = await withConnectionDiagnostics(effective, "connection.save.evaluation", async () => {

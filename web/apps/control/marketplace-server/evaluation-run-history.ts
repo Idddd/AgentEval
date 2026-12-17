@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { NmgrPersistence } from "./nmgr";
 
-type StoredRun = {
+export type StoredRun = {
   id: string;
   status: "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
   createdAt: string;
@@ -9,7 +9,7 @@ type StoredRun = {
   targetName: string;
   targetVersion: number;
   configRevision: string;
-  dataset?: { id: string; version: number; name: string; uploaded?: boolean | undefined };
+  dataset?: { id: string; version: number; name: string; uploaded?: boolean | undefined; cases?: number | undefined };
   configurationRevision?: number;
   evidenceRecorded?: boolean;
 };
@@ -18,8 +18,9 @@ const digest = (parts: string[]) => createHash("sha256").update(JSON.stringify(p
 
 export class EvaluationRunHistory {
   private readonly scope: string;
-  constructor(private readonly db: NmgrPersistence, workspace: string, guardrail: string, version: number, base: string, project: string) {
-    this.scope = digest([workspace, guardrail, String(version), base, project]);
+  constructor(private readonly db: NmgrPersistence, workspace: string, guardrail: string, version: number, base: string, project: string, simulated = false) {
+    // Preserve existing live keys and keep simulated IDs out of real report lookups.
+    this.scope = digest([workspace, guardrail, String(version), base, project, ...(simulated ? ["mock"] : [])]);
   }
   private get index() { return "eval-history:" + this.scope; }
   private key(id: string) { return "eval-run:" + digest([this.scope, id]); }

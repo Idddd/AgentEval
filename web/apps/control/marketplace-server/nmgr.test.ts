@@ -64,6 +64,15 @@ describe("V2 authoritative workflow", () => {
     for (const e of doc.state.entities) { e.deployed = 1; e.status = "DEPLOYED"; e.sourcePending = false; doc.bindings[`${e.id}@1`] = { policyId: e.id, publishedVersion: "r1", released: true, ruleIds: ["control"], rails: ["input"] }; }
     await f.db.writeDocument("nmgr:test", doc);
     await command(f, rmg, { type: "create", draft: { ...draft, kind: "Profile", id: "rmg-profile", refs: ["rmg-control"] } });
+    await command(f, rmg, { type: "action", id: "rmg-profile", action: "request-evaluation" });
+    const evaluated = (await f.db.readDocument<NmgrDocument>("nmgr:test"))!;
+    const profile = evaluated.state.entities.find(entity => entity.id === "rmg-profile")!;
+    profile.status = "TEST PASSED";
+    profile.runs = [{ id: "profile-eval", version: profile.version, configurationRevision: profile.configurationRevision ?? 0, base: null,
+      dataset: "Profile acceptance suite", passed: true, start: new Date().toISOString(), end: new Date().toISOString(), cases: 1, tester: "IT Admin",
+      evidence: { source: "NeMo", status: "passed", results: [{ caseId: "case-1", passed: true }], failureReason: null },
+      report: { metrics: { accuracy: 100, precision: 1, recall: 1, f1: 1, falsePositiveRate: 0, p95LatencyMs: 5 }, guardrailBreakdown: [], interaction: { multipleMatches: 0, conflictingActions: 0, coverageGaps: 0, falsePositives: 0 } } }];
+    await f.db.writeDocument("nmgr:test", evaluated);
     await command(f, rmg, { type: "action", id: "rmg-profile", action: "request" });
     expect((await f.service.snapshot(rmg)).state.entities.find(e => e.id === "rmg-profile")?.status).toBe("SIGNOFF REQUESTED");
     expect((await f.service.snapshot(user)).state.entities).toHaveLength(1);

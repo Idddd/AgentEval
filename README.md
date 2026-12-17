@@ -15,6 +15,8 @@ The bundled V3 UI remains available for quick deployment and connection testing;
 V2 remains independent Mock. See [integration API and frontend contract](docs/integration-api.md).
 Version 0.2.28 adds independent resource APIs with legacy compatibility, request tracing and Swagger coverage, fixes V3 navigation, and aligns Guardrail creation drawers across V2/V3. NeMo custom policies use executable JSON with a keyboard-insertable sample. See [resource API guide](docs/resource-api.md).
 
+V3 Profiles now support **Save Draft / Save & Request Evaluation**, a Tech **Profile Evaluation** workbench with real NeMo and F5 acceptance runs (NeMo native or custom JSON cases; F5 uploaded custom cases), a persisted Profile Results report, and gated sign-off. See [V3 Profile evaluation workflow](docs/profile-evaluation-v3.zh-CN.md) for the state model and APIs.
+
 ## Current UI
 
 Version URLs select the interface: **`/v1/`** keeps the existing two-section

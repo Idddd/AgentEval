@@ -45,13 +45,17 @@ function paginate<T>(items: T[], query: any) {
 }
 function compare(a: string, b: string) { return a < b ? -1 : a > b ? 1 : 0; }
 function filterEntities(items: Entity[], query: any) {
-  return items.filter(e => (!query.kind || e.kind === query.kind) && (!query.status || e.status === query.status) && (!query.provider || !e.sourcePending && e.provider === query.provider) && (!query.unit || e.unit === query.unit) && (!query.q || `${e.name} ${e.id} ${e.description} ${e.imported?.remoteId ?? ""}`.toLowerCase().includes(query.q.toLowerCase())))
+  const dataLabel = (value: string) => ({ Personal: "Personal data", Financial: "Financial data", "No Sensitive Data": "No sensitive data" }[value] ?? value);
+  const facetMatch = (actual: string, expected: string | undefined) => !expected || actual === expected || actual === "ALL";
+  return items.filter(e => (!query.kind || e.kind === query.kind) && (!query.status || e.status === query.status) && (!query.provider || !e.sourcePending && e.provider === query.provider) && (!query.unit || e.unit === query.unit) &&
+      facetMatch(e.attributes.bu, query.bu) && facetMatch(e.location, query.location) && facetMatch(e.attributes.agent, query.agent) && facetMatch(dataLabel(e.attributes.data), query.data) &&
+      (!query.q || `${e.name} ${e.id} ${e.description} ${e.imported?.remoteId ?? ""}`.toLowerCase().includes(query.q.toLowerCase())))
     .sort((a, b) => (compare(String(a[query.sort as "id" | "name" | "updated"]), String(b[query.sort as "id" | "name" | "updated"])) || compare(a.id, b.id)) * (query.order === "asc" ? 1 : -1));
 }
 async function readBody(request: Request) {
   if (!request.headers.get("content-type")?.startsWith("application/json")) fail(415, "JSON is required.");
   const raw = await request.text();
-  if (Buffer.byteLength(raw) > 1_000_000) fail(413, "Request is too large.");
+  if (Buffer.byteLength(raw) > 2_000_000) fail(413, "Request is too large.");
   try { return JSON.parse(raw); } catch { return fail(422, "Invalid JSON."); }
 }
 
@@ -118,10 +122,14 @@ export async function nmgrRestApi(request: Request, invoke: Legacy): Promise<Res
     if (route.mode === "observe") { const e = resource(snapshot, id, route.kind); return json(await call(`workspace?resource=${encodeURIComponent(e.id)}`)); }
     if (route.mode === "versions") return json({ ...meta, items: businessVersions(snapshot, resource(snapshot, id, route.kind)) });
     if (route.mode === "detail") return json(details(snapshot, resource(snapshot, id, route.kind)));
-    if (["entities", "candidates", "approvals", "deployments"].includes(route.mode)) {
+    if (["entities", "candidates", "approvals", "deployments", "profile-evaluations"].includes(route.mode)) {
       let entities = snapshot.state.entities.filter(e => !route.kind || e.kind === route.kind);
       if (!query.status) entities = entities.filter(e => !isTerminalStatus(e.status));
       if (route.mode === "candidates") entities = entities.filter(e => ["TEST READY", "TEST PASSED", "TEST FAILED"].includes(e.status));
+      if (route.mode === "profile-evaluations") {
+        if (!["User Admin", "IT Admin"].includes(snapshot.actor.role)) fail(403, "Only Tech or an Approver can open Profile Evaluation.");
+        entities = entities.filter(e => !e.imported);
+      }
       if (route.mode === "approvals") entities = entities.filter(e => e.status === "SIGNOFF REQUESTED");
       if (route.mode === "deployments") entities = entities.filter(e => e.status === "SIGNED OFF" || e.deployed !== null);
       const result = paginate(filterEntities(entities, query), query), ids = new Set(result.items.map(e => e.id));

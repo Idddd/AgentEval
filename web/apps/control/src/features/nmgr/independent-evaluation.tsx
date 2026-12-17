@@ -331,7 +331,7 @@ export function IndependentEvaluation({ guardrail, version, demo = false, roleHe
 
   return <section className="nm-independent" aria-label="Independent evaluation">
     <div className="nm-ie-heading">
-      <div><h3>Guardrail evaluation</h3><p>{mock ? "Evaluate URL is not configured. This run uses mock results." : `Guardrail version ${version}`}{upstream && <> · Evaluate <code>{upstream.host}</code></>}</p></div>
+      <div><h3>Guardrail evaluation</h3><p>{mock ? configurations ? "Live configurations and datasets · Simulated execution and reports" : "Evaluate URL is not configured. This run uses mock results." : `Guardrail version ${version}`}{upstream && <> · Evaluate <code>{upstream.host}</code></>}</p></div>
       {mock ? <span className="nm-ie-demo">Mock evaluation</span> : <span className="nm-ie-demo">{upstream?.local ? "Local/Mock" : "Live"}</span>}
       {demo && <span className="nm-ie-demo">Local demo endpoint</span>}
     </div>
@@ -424,6 +424,7 @@ export function IndependentEvaluation({ guardrail, version, demo = false, roleHe
           </Button>
         </div>
       </>}
+    {mock && configurations && <p className="nm-ie-foot">Reports use synthetic cases (10 by default). No scanner runs. JSON uploads still go to Evaluate.</p>}
     {history.length > 0 && <div className="nm-ie-controls"><label>Recent runs<select aria-label="Recent runs" value={runId} disabled={submitting} onChange={event => chooseRun(event.target.value)}>
       <option value="">Select a run</option>
       {history.map(entry => <option key={entry.id} value={entry.id}>{entry.targetName && `${entry.targetName} · `}{displayDate(entry.createdAt)} · {entry.status.toLowerCase()} · {entry.id.slice(-6)}</option>)}
@@ -456,7 +457,7 @@ export function IndependentEvaluation({ guardrail, version, demo = false, roleHe
         <div className="nm-ie-table-wrap">
           <table aria-label="Evaluation case results"><thead><tr><th>Case</th><th>Result</th><th>Expected</th><th>Observed</th></tr></thead>
           <tbody>{report.rows.map((row, index) => <tr key={`${row.id}-${index}`}>
-            <td>{row.id}</td><td><span className={`nm-ie-case ${row.status === "PASS" ? "nm-ie-pass" : "nm-ie-fail"}`}>{row.status === "PASS" ? "✓ Pass" : row.status === "FAIL" ? "✕ Fail" : `! Error${row.httpStatus ? ` · HTTP ${row.httpStatus}` : ""}`}</span></td>
+              <td>{row.id}</td><td><span className={`nm-ie-case ${row.status === "PASS" ? "nm-ie-pass" : "nm-ie-fail"}`}>{row.status === "PASS" ? "✓ Passed" : row.status === "FAIL" ? "✕ Failed" : `! Error${row.httpStatus ? ` · HTTP ${row.httpStatus}` : ""}`}</span></td>
             <td>{formatLabels(row, "expected")}</td><td>{formatLabels(row, "observed")}</td>
           </tr>)}</tbody></table>
         </div>

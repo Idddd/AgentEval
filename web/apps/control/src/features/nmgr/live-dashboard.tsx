@@ -77,7 +77,7 @@ function LiveProfileOperations({ profile, state, bindings, actor, headers, refre
     {profile.provider === "F5" ? <p className="nm-muted">Runtime protection mode unavailable for F5 Profiles.</p> : <LiveProfileMode profile={profile} actor={actor} headers={headers} refresh={refresh} />}
     <section aria-label="Profile traffic" className="nm-card nm-padding"><h3>Profile traffic · Last 10 minutes</h3>
       <dl className="nm-operation-card-metrics">
-        {([["Scans", metrics?.traffic], ["Pass", metrics?.passed], ["Block", metrics?.blocked], ["Modify", metrics?.modified], ["Errors", metrics?.errors]] as const)
+        {([["Scans", metrics?.traffic], ["Passed", metrics?.passed], ["Blocked", metrics?.blocked], ["Modified", metrics?.modified], ["Errors", metrics?.errors]] as const)
           .map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value ?? "—"}</dd></div>)}
       </dl>
     </section>
@@ -95,7 +95,7 @@ function LiveProfileOperations({ profile, state, bindings, actor, headers, refre
           <dl className="nm-operation-card-metrics">
             <div><dt>Scans</dt><dd>{policy?.scans ?? "—"}</dd></div>
             <div><dt>Avg response</dt><dd>{policy?.avgMs == null ? "—" : `${Number(policy.avgMs.toFixed(2))} ms`}</dd></div>
-            {([["Error", policy?.errors], ["Detected", policy?.detected], ["Block", policy?.blocked]] as const).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value ?? "—"}<small>{percentage(value, policy?.scans)}</small></dd></div>)}
+            {([["Errors", policy?.errors], ["Detected", policy?.detected], ["Blocked", policy?.blocked]] as const).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value ?? "—"}<small>{percentage(value, policy?.scans)}</small></dd></div>)}
           </dl>
           {guardrail && <div className="border-t p-4"><Button size="sm" variant="outline" onClick={() => onOpen(guardrail)}>View Guardrail</Button></div>}
         </article>;

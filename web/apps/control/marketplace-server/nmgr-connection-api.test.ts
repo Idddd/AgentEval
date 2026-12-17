@@ -298,6 +298,31 @@ it("pins an Evaluate deployment Token to its URL and saves only a validated Eval
   expect(status.evaluationLogs).toMatchObject([{ action: "save", status: 200 }, { action: "save", status: 502, code: "evaluation_credentials" }, { action: "test", status: 422, code: "evaluation_token_destination" }]);
   expect(JSON.stringify(status)).not.toMatch(/server-eval-only|upstream body/);
 });
+it("persists execution mode alone and rejects stale, invalid or strict-mode changes", async () => {
+  const saved = await store();
+  const original = { workspaceId: "kept", evaluationUrl: "https://eval.internal", evaluationTls: "verify" as const };
+  await saved.save(original);
+  const fetcher = vi.fn<typeof fetch>(async () => { throw new Error("No probe needed for a mode-only change"); });
+  const read = async () => (await nmgrRequest(request("connection"), {}, fetcher, saved)).json();
+  const change = (mode: string, revision: string, strict = false) => nmgrRequest(
+    new Request("https://ui.internal/api/nmgr/connection/evaluation", {
+      method: "POST", headers: { Origin: "https://ui.internal", "Content-Type": "application/json", "X-Marketplace-Connection": revision },
+      body: JSON.stringify({ evaluationExecutionMode: mode }),
+    }), strict ? { MARKETPLACE_V3_DEMO: "false" } : {}, fetcher, saved);
+  const before = await read();
+  expect(before.advanced.evaluationExecutionMode).toBe("real");
+  expect((await change("mock", before.connectionRevision)).status).toBe(200);
+  const active = await read();
+  expect(active.advanced.evaluationExecutionMode).toBe("mock");
+  expect(active.connectionRevision).not.toBe(before.connectionRevision);
+  expect(await saved.read()).toEqual({ ...original, evaluationExecutionMode: "mock" });
+  expect((await change("real", before.connectionRevision)).status).toBe(409);
+  expect((await change("invalid", active.connectionRevision)).status).toBe(422);
+  expect((await change("mock", active.connectionRevision, true)).status).toBe(403);
+  expect((await change("real", active.connectionRevision)).status).toBe(200);
+  expect((await read()).advanced.evaluationExecutionMode).toBe("real");
+  expect(fetcher).not.toHaveBeenCalled();
+});
 it("switches between a deployment URL and an explicit Evaluate fallback without checking or replacing NeMo and database settings", async () => {
   const saved = await store();
   const otherSettings = { databaseUrl: "postgres://test:test@db.private/marketplace", nemoUrl: "https://nemo.private/api/v1", nemoToken: "existing-private-token" };

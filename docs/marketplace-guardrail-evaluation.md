@@ -43,6 +43,16 @@ When submission is not acknowledged, retrying reuses the original request ID. If
 
 ### V3 Demo connection page
 
+#### Simulate runs with the live catalog
+
+In **Connections → Independent Evaluate**, choose **Evaluation execution mode → Mock · Simulate runs and reports** and click **Save execution mode**. Return to the workspace and reopen Guardrail Evaluation. The setting applies to everyone on this shared V3 Demo connection. Other open clients should refresh to pick up the new connection revision. Switch back to **Live · Run on Evaluate** the same way. Live is the default. Strict deployments always run live.
+
+Keep the Evaluate URL configured. Both modes fetch the real catalog, configuration, dataset list and optional endpoint registry. JSON uploads still write to Evaluate. Mock runs simulate progress for about three seconds without sending a run to Evaluate or invoking a scanner. Reports use synthetic rows, with one mismatch per ten cases. They use the recorded upload count when available and otherwise show ten sample cases. Mock history is separate from live history. Mock runs never change sign-off evidence, approval or release state.
+
+API clients can read `advanced.evaluationExecutionMode` from `GET /api/nmgr/connection`. Send `{"evaluationExecutionMode":"mock"}` or `{"evaluationExecutionMode":"real"}` to `POST /api/nmgr/connection/evaluation` with the current `X-Marketplace-Connection` header. A mode-only change retains the URL, TLS and all other connections. Refresh the connection revision after saving. The catalog, setup, run and report include `source: "mock"` during simulation.
+
+#### Configure the service URL
+
 With empty Evaluate deployment settings, open **Connections → Independent Evaluate**, enter the HTTPS service hostname or its complete API base on port 443, then choose **Test Evaluate URL** and **Save Evaluate URL**. The server probes the target catalog before saving to the existing connection store. Refreshing the page reads the saved selection. Deployment URL, destination allowlist and Evaluate token may all remain blank. Shared V3 defaults to skipping Evaluate certificate verification. Choose **Verify certificate** to require a trusted chain. Manual setup uses HTTPS and a DNS hostname; loopback and link-local destinations are excluded for shared deployments.
 
 For an operator-managed default, copy the [Evaluate Helm values template](../deploy/values.evaluation.example.yaml) outside the source repository and set the real API URL in the deployment. Strict mode uses deployment-managed settings. Configuring a destination list restricts the shared page to those destinations and the deployment URL. A configured Evaluate token pins requests to the deployment URL.

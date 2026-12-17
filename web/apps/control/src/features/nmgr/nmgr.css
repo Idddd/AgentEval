@@ -1913,6 +1913,12 @@ html:has(#nmgr-content) {
 .nm-live-panel > .nm-detail-head { align-items: flex-start; padding-bottom: 20px; border-bottom: 1px solid var(--border); }
 .nm-live-panel > .nm-detail-head > .nm-badge { flex-shrink: 0; }
 .nm-live-observation, .nm-live-draft-sync { display: grid; gap: 4px; }
+.nm-backend-summary { color: #686a76; font-size: 12px; white-space: nowrap; }
+.nm-backend-details { border-top: 1px solid var(--border); padding-top: 12px; color: #666874; font-size: 12px; }
+.nm-backend-details > summary { width: fit-content; cursor: pointer; font-weight: 600; color: #595b67; }
+.nm-backend-details > summary:hover { color: var(--foreground); }
+.nm-backend-details-body { display: grid; gap: 10px; margin-top: 10px; }
+.nm-backend-details-body .nm-callout { margin: 0; }
 .nm-live-panel .nm-live-observation p, .nm-live-panel .nm-live-draft-sync p { margin: 0; }
 .nm-live-panel .nm-info-description { white-space: pre-wrap; }
 .nm-live-panel .nm-callout { display: grid; gap: 10px; }
@@ -1923,6 +1929,23 @@ html:has(#nmgr-content) {
 .nm-live-list table { min-width: 760px; }
 .nm-live-list td { vertical-align: middle; }
 .nm-live-list td:first-child { min-width: 220px; max-width: 300px; white-space: normal; overflow-wrap: anywhere; }
+.nm-tech-requests .nm-backend-summary { white-space: normal; }
+.nm-tech-requests :is(th, td):last-child { position: sticky; right: 0; width: 1%; }
+.nm-tech-requests td:last-child { background: white; }
+@media (max-width: 1400px) {
+  .nm-tech-requests :is(th, td) { padding-inline: 12px; }
+  .nm-tech-requests td:first-child { min-width: 180px; }
+}
+.nm-configuration .nm-resize-handle::after {
+  content: "";
+  position: absolute;
+  top: calc(50% - 20px);
+  left: 3px;
+  width: 3px;
+  height: 40px;
+  border-radius: 3px;
+  background: var(--muted-foreground);
+}
 .nm-live-record-name { text-align: left; font-weight: 600; line-height: 1.6; }
 .nm-live-record-name:hover { color: var(--primary); text-decoration: underline; }
 .nm-live-backend-status { max-width: 260px; white-space: normal; overflow-wrap: anywhere; font-size: 12px; line-height: 1.6; }

@@ -28,9 +28,9 @@ export function ProtectionSummary({ scans = [], metrics, profiles, guardrails, o
   });
   const total = metrics ? metrics.traffic : recent.length;
   const results = [
-    ["Pass", metrics ? metrics.passed : recent.filter(scan => scan.result === "Passed").length],
-    ["Block", metrics ? metrics.blocked : recent.filter(scan => scan.result === "Blocked").length],
-    ["Modify", metrics ? metrics.modified : recent.filter(scan => scan.result === "Transferred").length],
+    ["Passed", metrics ? metrics.passed : recent.filter(scan => scan.result === "Passed").length],
+    ["Blocked", metrics ? metrics.blocked : recent.filter(scan => scan.result === "Blocked").length],
+    ["Modified", metrics ? metrics.modified : recent.filter(scan => scan.result === "Transferred").length],
   ] as const;
   return (
     <div className="nm-protection-summary">

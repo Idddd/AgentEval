@@ -153,7 +153,7 @@ const providerRef = {
     f5: "Managed F5 scanner reference for a released Profile.",
   }),
 };
-const evaluations = fields("Guardrail detail → Results and Evaluation records.", {
+const evaluations = fields("Guardrail or Profile detail → Results and Evaluation Records.", {
   id: "Marketplace evaluation run ID for opening persisted results.",
   version: "Guardrail business revision evaluated by this run. Use for the Version filter.",
   base: "Prior published business revision at evaluation time; null if none existed.",
@@ -165,8 +165,10 @@ const evaluations = fields("Guardrail detail → Results and Evaluation records.
   tester: "Workbench role that ran the evaluation, when recorded.",
   configurationRevision: "Implementation generation evaluated by the run. Older evidence does not satisfy current approval.",
   evidence: "Provider outcome and individual case evidence shown when results expand.",
-  resourceId: "Marketplace Guardrail ID linked from the result.",
-  resourceName: "Guardrail name for the evaluation list and search.",
+  datasetSource: "Whether the Profile run used the native provider acceptance suite or an uploaded custom case array. Shown beside the Dataset name in Profile Results.",
+  report: "Structured Profile Results report containing overall metrics, per-Guardrail breakdown and interaction counts.",
+  resourceId: "Marketplace Guardrail or Profile ID linked from the result.",
+  resourceName: "Guardrail or Profile name for the evaluation list and search.",
 });
 const runtime = fields(noLive, {
   rollups: "Aggregated historical scans by stage and Guardrail.",
@@ -347,7 +349,25 @@ export const workflowFields = {
   EvaluationRun: evaluations,
   ResourceEvaluation: evaluations,
   EvaluationEvidence: fields("Results → expanded evaluation evidence.", { source: "NeMo, F5 or Evaluate source of the evidence.", status: "Raw provider or Evaluate run status.", results: "Per-case evaluation outcomes.", failureReason: "Failure explanation when present; null is no reported reason." }),
-  EvaluationResult: fields("Results → Case, Result, Decision and Details columns.", { caseId: "Provider case ID.", passed: "Whether the case met its expected outcome.", actualDecision: "Provider decision when available.", reason: "Reported detail or reason for the case outcome." }),
+  EvaluationResult: fields("Results → Case, Result, Decision and Details columns, and Profile Results expanded test cases.", { caseId: "Provider case ID.", passed: "Whether the case met its expected outcome.", actualDecision: "Provider decision when available.", expectedDecision: "Expected allow/block decision from the provider case.", reason: "Reported detail or reason for the case outcome.", policyId: "Source policy ID used to attribute a case to its Guardrail in Profile Results.", name: "Human-readable provider test case name.", phase: "Input or output case phase.", latencyMs: "Provider-measured case latency in milliseconds.", matchedRuleIds: "Rule IDs that matched, used to count multi-rule matches in Guardrail interaction." }),
+  ProfileEvaluationReport: {
+    ...fields("Profile Results → Overall performance, Guardrail breakdown and Guardrail interaction.", {
+      metrics: "Overall performance metrics calculated from the provider run.",
+      guardrailBreakdown: "Per-Guardrail case counts when the provider returns policy attribution.",
+      interaction: "Counts describing how Guardrails interacted during the acceptance run.",
+    }),
+    ...under("metrics", fields("Profile Results → Overall performance metrics table.", {
+      accuracy: "Overall compliance percentage reported by the provider.", precision: "True positives divided by predicted blocked cases; null when not computable.",
+      recall: "True positives divided by expected blocked cases; null when not computable.", f1: "Harmonic mean of precision and recall; null when unavailable.",
+      falsePositiveRate: "False positives divided by all expected-allow cases, as a percentage.", p95LatencyMs: "Provider P95 case latency in milliseconds.",
+    })),
+    ...under("guardrailBreakdown", fields("Profile Results → Guardrail breakdown table.", {
+      guardrailId: "Marketplace Guardrail ID referenced by the Profile.", name: "Guardrail display name.", total: "Test cases attributed to this Guardrail.", passed: "Passed cases attributed to this Guardrail.", failed: "Failed cases attributed to this Guardrail.", errors: "Cases ending with an error decision for this Guardrail.",
+    })),
+    ...under("interaction", fields("Profile Results → Guardrail interaction summary.", {
+      multipleMatches: "Cases where more than one rule matched.", conflictingActions: "Cases with conflicting Guardrail actions; zero when the provider does not expose conflicting actions.", coverageGaps: "Configured Guardrails with no attributed cases; zero when attribution is unavailable.", falsePositives: "Expected-allow cases observed as a block or intervention.",
+    })),
+  },
   Workspace: {
     ...context,
     ...fields("Bundled V3 workbench state and record views.", {

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { evaluationResults } from "./nmgr-evaluation-results";
-import { addEntity, editEntity, reviseEntity, transition, isTerminalStatus, type Entity, type State, type Role } from "../src/features/nmgr/model";
+import { addEntity, editEntity, reviseEntity, transition, isTerminalStatus, type Entity, type State, type Role, type EvaluationCase, type ProfileEvaluationReport } from "../src/features/nmgr/model";
 import { commandSchema, caseSchema } from "./nmgr-contract";
 import { StoreError } from "./marketplace-db";
 import { DeploymentError, reportFailure } from "./diagnostics";
@@ -15,11 +15,13 @@ import { addRequestMetadata, nmgrRequestContext } from "./nmgr-request-context";
 import { normalizeLocation } from "./entity-location";
 import { f5Trace, logF5 } from "./f5-trace";
 import { parseNemoPolicy } from "../src/features/nmgr/nemo-policy";
+import { buildProfileEvaluationReport, normalizeEvaluationCase } from "./profile-evaluation-report";
 
 export type NmgrActor = { id: string; name: string; role: Role; unit: string };
 type PolicyBinding = { policyId: string; policyVersion: string; enabledRuleIds: string[]; enabledRails: string[]; f5?: F5ScannerRef };
 export type NmgrBinding = { draftSyncedAt?: string; f5?: F5Binding; policyId?: string; revision?: number; publishedVersion?: string; ruleIds?: string[]; rails?: string[]; guardrailId?: string; draftRevision?: number; version?: string; publishedRefs?: Record<string, PolicyBinding>; released?: boolean };
-export type NmgrJob = { reviewRevision?: number; evaluationId?: string; traceId?: string; leaseUntil?: number; canCorrect?: boolean; canResume?: boolean; purpose?: "draft-sync"; expectedRevision?: number; f5?: F5Work; actor: string; phase: string; status: "pending" | "failed" | "uncertain" | "done"; started: string; inflight?: boolean; message?: string; runId?: string; dataset?: string; definition?: any; profile?: any };
+type ProfileEvaluationCaseInput = { input: string; expected: "allow" | "block"; phase: "input" | "output" };
+export type NmgrJob = { reviewRevision?: number; evaluationId?: string; traceId?: string; leaseUntil?: number; canCorrect?: boolean; canResume?: boolean; purpose?: "draft-sync" | "profile-evaluation"; expectedRevision?: number; profileEvaluationToken?: string; profileEvaluationCaseIds?: string[]; profileEvaluationCases?: ProfileEvaluationCaseInput[]; f5?: F5Work; actor: string; phase: string; status: "pending" | "failed" | "uncertain" | "done"; started: string; inflight?: boolean; message?: string; runId?: string; dataset?: string; definition?: any; profile?: any };
 type Acceptance = {
   id: string; signature: string; actor: string; dataset: string; started: string;
   submissions: string[]; baseline: number; runId?: string; failure?: string;
@@ -117,7 +119,7 @@ export class NmgrService {
     const evaluationJobs = Object.fromEntries(entries.flatMap(([id, list]) => list.map(entry => [entry.id, acceptanceView(entry, id, doc.jobs[id], actor)] as const)));
     const accepted = submission && entries.flatMap(([, list]) => list).find(entry => entry.submissions.includes(submission));
     return { ...(entries.length ? { evaluationJobs } : {}), ...(accepted ? { acceptedEvaluation: accepted.id } : {}), revision: doc.revision, actor, ...(this.sourceErrors ? { sourceErrors: this.sourceErrors } : {}), sources: this.f5 ? ["NeMo", "F5"] : ["NeMo"], state: { entities, audit: doc.state.audit.filter(a => ids.has(a.entity)) },
-      jobs: Object.fromEntries(Object.entries(doc.jobs).filter(([id]) => ids.has(id)).map(([id, job]) => [id, { ...job, canResume: job.purpose === "draft-sync" ? actor.role === "IT Admin" || actor.role === "User" && doc.authors[id] === actor.id : actor.role === "IT Admin" && job.actor === actor.id, reviewRevision: undefined, definition: undefined, profile: undefined, f5: undefined, leaseUntil: undefined }])),
+      jobs: Object.fromEntries(Object.entries(doc.jobs).filter(([id]) => ids.has(id)).map(([id, job]) => [id, { ...job, canResume: job.purpose === "draft-sync" ? actor.role === "IT Admin" || actor.role === "User" && doc.authors[id] === actor.id : actor.role === "IT Admin" && job.actor === actor.id, reviewRevision: undefined, definition: undefined, profile: undefined, f5: undefined, leaseUntil: undefined, profileEvaluationToken: undefined, profileEvaluationCaseIds: undefined, profileEvaluationCases: undefined }])),
       bindings: Object.fromEntries(Object.entries(doc.bindings).filter(([key]) => ids.has(key.split("@")[0]!))) };
   }
   async snapshot(actor: NmgrActor) { return this.db.exclusive(async () => this.view(await this.load(), actor)); }
@@ -216,7 +218,7 @@ export class NmgrService {
         if (!terminalAction && e?.provider === "F5" && e.sourceInstanceId !== this.f5?.sourceId) fail(409, "F5 source instance changed or is unavailable. Restore the original F5 configuration.");
         const correcting = job?.purpose === "draft-sync" && job.status === "failed" && job.canCorrect && !job.inflight && (cmd.type === "edit" || cmd.type === "action" && cmd.action === "implement");
         const canQueue = cmd.type === "evaluate" && job?.status === "pending" && (job.purpose === "draft-sync" || !!job.dataset);
-        const blockedJob = job && (job.status === "pending" || job.status === "uncertain" || job.inflight || job.purpose === "draft-sync" && job.status !== "done");
+        const blockedJob = job && (job.status === "pending" || job.status === "uncertain" || job.inflight || (job.purpose === "draft-sync" || job.purpose === "profile-evaluation") && job.status !== "done");
         if (!canQueue && !correcting && blockedJob && !(terminalAction && job && !job.inflight && job.status === "failed")) fail(409, "Finish or reconcile the pending backend operation first.");
         if (cmd.type !== "evaluate" && job && job.status !== "done" && doc.acceptance?.[id]) {
           for (const entry of doc.acceptance[id]!) {
@@ -246,34 +248,78 @@ export class NmgrService {
           if (provider === "F5") { if (cmd.type !== "revise") delete doc.bindings[`${id}@${e?.version ?? 1}`]; }
           else if (!sourcePending) { e = doc.state.entities.find(item => item.id === id)!; this.queueDraftSync(doc, e, actor); syncAfterSave = true; }
         } else if (cmd.type === "evaluate") {
-          if (actor.role !== "IT Admin" || e!.kind !== "Guardrail" || !["TEST READY", "TEST FAILED", "TEST PASSED"].includes(e!.status)) fail(403, "Tech evaluation requires an implemented Guardrail.");
-          // NeMo drafts retain identity within this business revision; evidence is
-          // still tied to exact definition and configuration revisions.
-          const priorBinding = doc.bindings[keyFor(e!)];
-          const policyId = priorBinding?.policyId ?? `mp-${this.workspace}-${e!.id}-v${e!.version}`;
-          if (e!.provider === "F5" && !this.f5) fail(503, "F5 is not configured.");
-          const f5 = e!.provider === "F5" ? f5Evaluation(e!, cmd.cases, this.f5!.sourceId, cmd.requestId) : undefined;
-          const definition = f5 ? undefined : policyDefinition(e!, policyId, cmd.cases);
-          const entries = (doc.acceptance ??= {})[id] ??= [];
-          const signature = createHash("sha256").update(JSON.stringify([e!.version, e!.provider, e!.sourceInstanceId, e!.config, cmd.cases])).digest("hex");
-          // A definitive failed acceptance could already be replaced by a fresh
-          // evaluation. Retain its receipt before handing the slot to the FIFO.
-          if (job?.status === "failed" && !job.inflight && job.purpose !== "draft-sync") {
-            const failed = entries.find(entry => entry.id === job.evaluationId);
-            if (failed) failed.failure = job.message ?? "Provider evaluation failed.";
-            delete doc.jobs[id];
-          }
-          const shared = entries.find(entry => entry.signature === signature && !entry.runId && !entry.failure &&
-            (entry.prepared || job?.evaluationId === entry.id && job.status === "pending"));
-          if (shared) shared.submissions.push(requestKey);
-          else {
-            const evaluationId = randomUUID();
-            const started = now();
-            const task: NmgrJob = { evaluationId, actor: actor.id, phase: f5 ? "f5-scanner-create" : "policy-save", status: "pending", started, dataset: cmd.dataset,
-              ...(f5 ? { f5: f5.work } : { definition }) };
-            entries.push({ id: evaluationId, signature, actor: actor.id, started, dataset: cmd.dataset, submissions: [requestKey],
-              baseline: cmd.expectedRevision, prepared: { job: task, binding: f5?.binding ?? { policyId } } });
-            this.audit(doc, e!, actor, "evaluation requested");
+          if (actor.role !== "IT Admin") fail(403, "Only Tech can run a backend evaluation.");
+          if (e!.kind === "Profile") {
+            if (!["TEST READY", "TEST FAILED"].includes(e!.status)) fail(403, "Profile evaluation requires a Profile submitted for evaluation.");
+            if (job && (job.status === "pending" || job.status === "failed" || job.status === "uncertain" || job.inflight || job.purpose === "draft-sync" && job.status !== "done"))
+              fail(409, "Finish or reconcile the pending backend operation first.");
+            const cases = cmd.cases?.length ? cmd.cases : undefined;
+            if (e!.provider === "F5") {
+              if (!this.f5) fail(503, "F5 is not configured. Restore the F5 connection before evaluating this Profile.");
+              if (!cases) fail(422, "F5 Profile evaluation requires uploaded custom cases; F5 does not expose a native Profile acceptance suite.");
+              const bindings = this.profileBindings(doc, e!);
+              const refs = bindings.map(binding => binding.f5).filter((ref): ref is NonNullable<typeof ref> => !!ref);
+              if (refs.length !== e!.refs.length) fail(409, "F5 Profile Scanner bindings are incomplete. Refresh the Guardrail versions and retry.");
+              const directions = new Set<"input" | "output">();
+              for (const ref of refs) {
+                if (ref.direction === "request" || ref.direction === "both") directions.add("input");
+                if (ref.direction === "response" || ref.direction === "both") directions.add("output");
+              }
+              if (cases.some(entry => !directions.has(entry.phase))) fail(422, "F5 Profile evaluation accepts cases only for the configured Scanner directions.");
+              if ([...directions].some(direction => !cases.some(entry => entry.phase === direction && entry.expected === "block")))
+                fail(422, "Include a blocking F5 Profile acceptance case for every configured direction.");
+              const binding = doc.bindings[keyFor(e!)] ?? (doc.bindings[keyFor(e!)] = {});
+              binding.f5 = { ...binding.f5, sourceId: this.f5.sourceId };
+              const guardrails = e!.refs.map((ref, index) => ({
+                guardrailId: ref, name: doc.state.entities.find(item => item.id === ref)?.name ?? ref, scannerId: refs[index]!.id,
+              }));
+              doc.jobs[id] = {
+                actor: actor.id, phase: "f5-project-create", status: "pending", started: now(), dataset: cmd.dataset, purpose: "profile-evaluation", evaluationId: randomUUID(),
+                f5: { name: e!.name, friendlyId: f5ProjectFriendlyId(e!), refs, cases, results: [], accessIndex: 0, guardrails },
+              };
+              this.audit(doc, e!, actor, `profile evaluation requested with custom dataset: ${cmd.dataset}`);
+            } else {
+              const profileBinding = doc.bindings[keyFor(e!)];
+              if (!profileBinding?.guardrailId || !profileBinding.draftSyncedAt) fail(409, "Sync the Profile draft before running an evaluation.");
+              doc.jobs[id] = {
+                actor: actor.id, phase: cases ? "profile-evaluation-cases" : "profile-evaluation-start", status: "pending", started: now(),
+                dataset: cmd.dataset, purpose: "profile-evaluation",
+                ...(cases ? { profileEvaluationToken: randomUUID(), profileEvaluationCaseIds: [], profileEvaluationCases: cases } : {}),
+              };
+              this.audit(doc, e!, actor, cases ? `profile evaluation requested with custom dataset: ${cmd.dataset}` : "profile evaluation requested");
+            }
+          } else {
+            if (!["TEST READY", "TEST FAILED", "TEST PASSED"].includes(e!.status)) fail(403, "Tech evaluation requires an implemented Guardrail.");
+            const guardCases = cmd.cases ?? [];
+            if (!guardCases.length) fail(422, "Add at least one acceptance case.");
+            // NeMo drafts retain identity within this business revision; evidence is
+            // still tied to exact definition and configuration revisions.
+            const priorBinding = doc.bindings[keyFor(e!)];
+            const policyId = priorBinding?.policyId ?? `mp-${this.workspace}-${e!.id}-v${e!.version}`;
+            if (e!.provider === "F5" && !this.f5) fail(503, "F5 is not configured.");
+            const f5 = e!.provider === "F5" ? f5Evaluation(e!, guardCases, this.f5!.sourceId, cmd.requestId) : undefined;
+            const definition = f5 ? undefined : policyDefinition(e!, policyId, guardCases);
+            const entries = (doc.acceptance ??= {})[id] ??= [];
+            const signature = createHash("sha256").update(JSON.stringify([e!.version, e!.provider, e!.sourceInstanceId, e!.config, guardCases])).digest("hex");
+            // A definitive failed acceptance could already be replaced by a fresh
+            // evaluation. Retain its receipt before handing the slot to the FIFO.
+            if (job?.status === "failed" && !job.inflight && job.purpose !== "draft-sync") {
+              const failed = entries.find(entry => entry.id === job.evaluationId);
+              if (failed) failed.failure = job.message ?? "Provider evaluation failed.";
+              delete doc.jobs[id];
+            }
+            const shared = entries.find(entry => entry.signature === signature && !entry.runId && !entry.failure &&
+              (entry.prepared || job?.evaluationId === entry.id && job.status === "pending"));
+            if (shared) shared.submissions.push(requestKey);
+            else {
+              const evaluationId = randomUUID();
+              const started = now();
+              const task: NmgrJob = { evaluationId, actor: actor.id, phase: f5 ? "f5-scanner-create" : "policy-save", status: "pending", started, dataset: cmd.dataset,
+                ...(f5 ? { f5: f5.work } : { definition }) };
+              entries.push({ id: evaluationId, signature, actor: actor.id, started, dataset: cmd.dataset, submissions: [requestKey],
+                baseline: cmd.expectedRevision, prepared: { job: task, binding: f5?.binding ?? { policyId } } });
+              this.audit(doc, e!, actor, "evaluation requested");
+            }
           }
         } else if (cmd.type === "action") {
           if (terminalAction) {
@@ -298,7 +344,7 @@ export class NmgrService {
             e!.provider = provider;
             if (provider === "F5") e!.sourceInstanceId = this.f5!.sourceId;
           }
-          if (cmd.action === "request" && doc.authors[id] !== actor.id) fail(403, "Only the original author can submit this request.");
+          if (["request", "request-evaluation"].includes(cmd.action) && doc.authors[id] !== actor.id) fail(403, "Only the original author can submit this request.");
           if (cmd.action === "approve" && [doc.authors[id], doc.requestors[id]].includes(actor.id)) fail(403, "An independent approver is required.");
           if (cmd.action === "deploy") {
             if (job?.status === "failed") fail(409, "Reconcile this release or create a new revision before starting another release.");
@@ -330,8 +376,14 @@ export class NmgrService {
             this.audit(doc, e!, actor, "release requested");
           } else {
             if (e!.kind === "Profile" && cmd.action === "request") {
+              const run = e!.runs[0];
+              if (e!.status !== "TEST PASSED" || !run?.passed || run.version !== e!.version ||
+                  run.configurationRevision !== (e!.configurationRevision ?? 0) || !run.report) {
+                fail(409, "A passing Profile evaluation for the current revision is required before requesting sign-off.");
+              }
               const bindings = this.profileBindings(doc, e!);
-              doc.bindings[keyFor(e!)] = { ...doc.bindings[keyFor(e!)], publishedRefs: Object.fromEntries(e!.refs.map((ref, i) => [ref, bindings[i]!])), ...(e!.provider === "F5" ? { f5: { sourceId: this.f5!.sourceId } } : {}) };
+              const existingF5 = doc.bindings[keyFor(e!)]?.f5;
+              doc.bindings[keyFor(e!)] = { ...doc.bindings[keyFor(e!)], publishedRefs: Object.fromEntries(e!.refs.map((ref, i) => [ref, bindings[i]!])), ...(e!.provider === "F5" ? { f5: { ...existingF5, sourceId: this.f5!.sourceId } } : {}) };
             }
             if (e!.kind === "Profile" && cmd.action === "approve") this.profileBindings(doc, e!, true);
             const previous = { deployed: e!.deployed, deployedAt: e!.deployedAt, deployedRefs: e!.deployedRefs };
@@ -348,7 +400,7 @@ export class NmgrService {
             if (e.kind === "Profile" && cmd.action === "approve") Object.assign(e, previous);
             if (cmd.action === "request") doc.requestors[id] = actor.id;
             if (["implement", "reject"].includes(cmd.action)) delete doc.jobs[id];
-            if (e.provider !== "F5" && (cmd.action === "implement" || e.kind === "Profile" && cmd.action === "request")) { this.queueDraftSync(doc, e, actor, e.kind === "Profile"); syncAfterSave = true; }
+            if (e.provider !== "F5" && cmd.action === "implement") { this.queueDraftSync(doc, e, actor); syncAfterSave = true; }
           }
         }
         doc.requests[requestKey] = fingerprint;
@@ -414,6 +466,7 @@ export class NmgrService {
         } };
         if (await f5Step(e, binding, job, bounded, recovering, remoteId) === "released") this.released(doc, e, job, binding);
       } else if (job.purpose === "draft-sync" || ["policy-save", "policy-read"].includes(job.phase)) await nemoDraftStep(e, binding, job, remote, recovering, unresolved, remoteId);
+      else if (job.purpose === "profile-evaluation") await this.profileEvaluationStep(doc, e, job, remote, recovering);
       else await this.step(doc, e, job, remote, recovering);
       job.inflight = false; delete job.message;
       if (job.status !== "done") job.status = "pending";
@@ -546,17 +599,134 @@ export class NmgrService {
       this.released(doc, e, job, b);
     } else fail(409, "Unknown pending operation.");
   }
+  /**
+   * A Profile evaluation compiles the selected published Guardrails into the
+   * existing NeMo draft Guardrail and runs its real acceptance suite. Custom
+   * datasets are attached only to this draft for the duration of the run and
+   * removed before the result is finalized, so they never leak into release.
+   * Every remote write is idempotent or discoverable by its unique case name,
+   * allowing `reconcile` to resume an interrupted evaluation safely.
+   */
+  private async profileEvaluationStep(doc: NmgrDocument, e: Entity, job: NmgrJob, remote: NmgrRemote, recovering: boolean) {
+    const binding = doc.bindings[keyFor(e)];
+    if (!binding?.guardrailId) fail(409, "Sync the Profile draft before running an evaluation.");
+    const profilePath = `/guardrails/${encodeURIComponent(binding.guardrailId)}`;
+    const request = remote.request.bind(remote);
+    const expect = (condition: unknown, message: string) => { if (!condition) fail(409, message); };
+    const move = (phase: string) => { job.phase = phase; };
+
+    if (job.phase === "profile-evaluation-cases") {
+      const cases = job.profileEvaluationCases ?? [];
+      const token = job.profileEvaluationToken;
+      if (!token) fail(409, "Custom Profile evaluation is missing its case-set identity.");
+      const prefix = `Marketplace evaluation ${token} case `;
+      const listing = await request(`${profilePath}/test-cases`);
+      expect(Array.isArray(listing?.items), "Profile test cases are unavailable. Reconcile before retrying.");
+      const existing = new Map<string, string>();
+      for (const item of listing.items) {
+        if (typeof item?.name === "string" && item.name.startsWith(prefix) && typeof item.id === "string") existing.set(item.name, item.id);
+      }
+      job.profileEvaluationCaseIds = [...existing.values()];
+      for (let index = 0; index < cases.length; index++) {
+        const name = `${prefix}${index + 1}`;
+        if (existing.has(name)) continue;
+        const entry = cases[index]!;
+        const created = await request(`${profilePath}/test-cases`, "POST", {
+          name, policyId: "custom", phase: entry.phase, content: entry.input, expectedDecision: entry.expected,
+          trustedInstruction: "", targetSource: entry.phase === "output" ? "model_output" : "user_input",
+          query: "", groundingSources: [], expectedReasoningResult: null,
+        });
+        expect(typeof created?.id === "string" && created.id.length > 0, "NeMo did not return an ID for the custom test case.");
+        existing.set(name, created.id);
+        job.profileEvaluationCaseIds = [...existing.values()];
+      }
+      const current = await request(profilePath);
+      expect(current?.id === binding.guardrailId && Number.isSafeInteger(current.draftRevision), "The Profile draft changed while attaching custom cases. Reconcile before retrying.");
+      binding.draftRevision = current.draftRevision;
+      move("profile-evaluation-start");
+    }
+
+    if (job.phase === "profile-evaluation-start") {
+      let run: any;
+      if (recovering) {
+        if (job.runId) run = await request(`/test-runs/${encodeURIComponent(job.runId)}`);
+        else {
+          const listing = await request(`/test-runs?guardrailId=${encodeURIComponent(binding.guardrailId)}`);
+          expect(Array.isArray(listing?.items), "Profile test runs are unavailable. Reconcile before retrying.");
+          run = listing.items.find((candidate: any) =>
+            candidate?.guardrailId === binding.guardrailId &&
+            candidate.sourceDraftRevision === binding.draftRevision &&
+            (candidate.subject ?? "draft") === "draft" &&
+            ["queued", "running", "passed", "failed", "cancelled", "incomplete"].includes(candidate.status));
+        }
+      } else run = await request(`${profilePath}/test-runs`, "POST", { testModelRules: true });
+      expect(run?.id && run.guardrailId === binding.guardrailId && run.sourceDraftRevision === binding.draftRevision && (run.subject ?? "draft") === "draft",
+        "Matching Profile test run not found. Check NeMo before continuing.");
+      job.runId = String(run.id);
+      move("profile-evaluation-poll");
+    }
+
+    if (job.phase === "profile-evaluation-poll") {
+      expect(job.runId, "Profile evaluation is missing its provider run ID.");
+      const run = await request(`/test-runs/${encodeURIComponent(job.runId!)}`);
+      expect(run?.id === job.runId && run.guardrailId === binding.guardrailId && run.sourceDraftRevision === binding.draftRevision && (run.subject ?? "draft") === "draft",
+        "Profile test evidence does not match this draft revision.");
+      if (["queued", "running", "pending"].includes(String(run.status))) return;
+      move("profile-evaluation-cleanup");
+    }
+
+    if (job.phase === "profile-evaluation-cleanup") {
+      for (const caseId of job.profileEvaluationCaseIds ?? []) {
+        try { await request(`${profilePath}/test-cases/${encodeURIComponent(caseId)}`, "DELETE"); }
+        catch (error) { if (!(error instanceof StoreError && error.status === 404)) throw error; }
+      }
+      if (job.profileEvaluationCaseIds?.length) {
+        const current = await request(profilePath);
+        expect(current?.id === binding.guardrailId && Number.isSafeInteger(current.draftRevision), "The Profile draft changed while removing custom cases. Reconcile before retrying.");
+        binding.draftRevision = current.draftRevision;
+      }
+      expect(job.runId, "Profile evaluation is missing its provider run ID.");
+      const run = await request(`/test-runs/${encodeURIComponent(job.runId!)}`);
+      expect(run?.id === job.runId && run.guardrailId === binding.guardrailId, "Profile test evidence does not match this Profile.");
+      const inline: EvaluationCase[] = Array.isArray(run.results) ? run.results.map(normalizeEvaluationCase) : [];
+      const cases = inline.length ? inline : await this.caseResults(request, job.runId!);
+      const providerStatus = String(run.status);
+      const passed = providerStatus === "passed" && cases.length > 0 && cases.every(item => item.passed);
+      const guardrails = e.refs.map(ref => {
+        const guardrail = doc.state.entities.find(candidate => candidate.id === ref);
+        const published = guardrail?.deployed === null || guardrail?.deployed === undefined ? undefined : doc.bindings[`${ref}@${guardrail.deployed}`];
+        return { id: ref, name: guardrail?.name ?? ref, policyId: published?.policyId };
+      });
+      const report: ProfileEvaluationReport = buildProfileEvaluationReport({ results: cases, run, guardrails });
+      const failureReason = typeof run.failureReason === "string" ? run.failureReason : typeof run.failure_reason === "string" ? run.failure_reason : typeof run.reason === "string" ? run.reason : null;
+      const datasetSource = job.profileEvaluationCases?.length ? "custom" : "acceptance-suite";
+      e.runs = [{
+        id: job.runId!, version: e.version, configurationRevision: e.configurationRevision ?? 0, base: e.deployed,
+        dataset: job.dataset ?? "Profile acceptance suite", datasetSource, passed, start: job.started, end: now(), cases: cases.length, tester: "IT Admin",
+        evidence: { source: "NeMo", status: providerStatus, results: cases, failureReason: failureReason ?? (passed ? null : "One or more Profile acceptance cases did not pass.") },
+        report,
+      }, ...e.runs.filter(candidate => candidate.id !== job.runId)];
+      e.status = passed ? "TEST PASSED" : "TEST FAILED";
+      job.status = "done";
+      delete job.profileEvaluationToken;
+      delete job.profileEvaluationCaseIds;
+      delete job.profileEvaluationCases;
+      const auditor: NmgrActor = { id: job.actor, name: job.actor, role: "IT Admin", unit: e.unit };
+      this.audit(doc, e, auditor, `profile evaluation ${passed ? "passed" : "failed"} · Dataset: ${job.dataset ?? "Profile acceptance suite"}`);
+      return;
+    }
+    fail(409, "Unknown pending Profile evaluation operation.");
+  }
+
   // Providers may expose a run summary without per-case evidence. Read the
-  // case list as a second, paginated call and project it onto the result shape
-  // the recorder expects.
-  private async caseResults(request: NmgrRemote["request"], runId: string) {
-    const results: { caseId: string; passed: boolean; actualDecision?: string; reason?: string }[] = [];
+  // case list as a second, paginated call and project it onto the evidence shape.
+  private async caseResults(request: NmgrRemote["request"], runId: string): Promise<EvaluationCase[]> {
+    const results: EvaluationCase[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < 50; page++) {
       const query = `limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
       const body = await request(`/test-runs/${encodeURIComponent(runId)}/cases?${query}`);
-      for (const item of body?.items ?? [])
-        results.push({ caseId: String(item.caseId), passed: item.passed === true, ...(typeof item.actualDecision === "string" ? { actualDecision: item.actualDecision } : {}), ...(typeof item.reason === "string" ? { reason: item.reason } : {}) });
+      for (const item of body?.items ?? []) results.push(normalizeEvaluationCase(item));
       cursor = typeof body?.nextCursor === "string" && body.nextCursor ? body.nextCursor : undefined;
       if (!cursor) break;
     }

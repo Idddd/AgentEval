@@ -36,6 +36,7 @@ const connectionSettings = {
   }),
   evaluationUrl: evaluationUrlField,
   evaluationTls: evaluationTlsField,
+  evaluationExecutionMode: field("Use real execution (default) or simulate only runs and reports while keeping live configurations and datasets.", evaluate),
 };
 const connectionState = {
   ...fields(connections, {
@@ -49,6 +50,7 @@ const connectionState = {
   }),
   ...under("advanced", fields(advanced, {
     evaluationTls: "Effective Evaluate certificate verification mode.",
+    evaluationExecutionMode: "Active Guardrail execution mode for this connection. Mock reports cannot satisfy sign-off.",
     f5Tls: "Effective F5 certificate verification mode.",
     nemoTls: "Effective NeMo certificate verification mode.",
     databaseTls: "Effective database TLS option.",

@@ -248,6 +248,9 @@ async function nmgrWorkspaceApi(request: Request, env: NodeJS.ProcessEnv, fetche
         ...(body ? { body: JSON.stringify(body) } : {}) }); }
       catch (error) { if (error instanceof DeploymentError) throw error; throw new DeploymentError("nemo", "nemo_unreachable", "Cannot reach NeMo. Check URL, DNS, network, TLS settings and authentication. Reconcile before retrying a write.", undefined, 502, error); }
       if (!response.ok) throw await upstreamFailure("nemo", `nemo_http_${response.status}`, `NeMo rejected the operation (HTTP ${response.status}). Check token permissions, request configuration and NeMo logs. Reconcile before retrying a write.`, response);
+      // NeMo's DELETE endpoints return 204 with no body. A successful empty
+      // delete is a complete response, not an incompatible JSON payload.
+      if (method === "DELETE" && response.status === 204) return null;
       if (!response.headers.get("content-type")?.includes("application/json")) throw await upstreamFailure("nemo", "nemo_response_invalid", "NeMo returned a non-JSON response. Check GUARD_API_URL, gateway routing and API compatibility.", response);
       let result: any;
       try { result = await response.json(); } catch (error) { throw new DeploymentError("nemo", "nemo_response_invalid", "NeMo returned invalid JSON. Check the gateway and API compatibility.", undefined, 502, error); }
@@ -276,7 +279,9 @@ async function nmgrWorkspaceApi(request: Request, env: NodeJS.ProcessEnv, fetche
     }
     if (!request.headers.get("content-type")?.startsWith("application/json")) throw new StoreError(415, "JSON is required.");
     const raw = await request.text();
-    if (Buffer.byteLength(raw) > 1_000_000) throw new StoreError(413, "Request is too large.");
+    // Profile evaluation may include a 1 MB JSON case file in addition to the
+    // envelope; keep headroom for JSON escaping while retaining a strict cap.
+    if (Buffer.byteLength(raw) > 2_000_000) throw new StoreError(413, "Request is too large.");
     let command: unknown; try { command = JSON.parse(raw); } catch { throw new StoreError(422, "Invalid JSON."); }
     return reply({ ...resume(await service.command(actor, command, remote)), upstreams });
   } catch (error) {

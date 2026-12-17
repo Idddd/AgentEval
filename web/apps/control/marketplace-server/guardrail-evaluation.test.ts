@@ -16,6 +16,49 @@ function request(query = "", method = "GET", role = "IT Admin", site = origin) {
 }
 
 describe("independent Guardrail evaluation", () => {
+  it("keeps live catalog and datasets, isolates mock history and never records simulated evidence", async () => {
+    const docs = new Map<string, unknown>();
+    const database = {
+      readDocument: async <T>(id: string) => docs.get(id) as T | undefined,
+      writeDocument: async (id: string, value: unknown) => { docs.set(id, value); },
+      exclusive: async <T>(fn: () => Promise<T>) => fn(),
+    };
+    const record = vi.fn();
+    const upstream = vi.fn<typeof fetch>(async input => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith("/targets")) return Response.json({ items: [{ id: cfg.id }], total: 1 });
+      if (path.endsWith("/test-suite/config")) return Response.json(cfg);
+      throw new Error("Unexpected remote run or report request");
+    });
+    const invoke = async (extra = "", method = "GET", mode = "mock") => {
+      const req = new Request(`${origin}/api/nmgr/guardrail-evaluation?guardrail=local&version=1${extra}`, {
+        method, headers: { "Idempotency-Key": key },
+      });
+      const res = await guardrailEvaluation(req, { ...env, MARKETPLACE_V3_DEMO: "true", MARKETPLACE_EVALUATION_EXECUTION_MODE: mode },
+        () => ({ database, workspace: "test", provider: "NeMo", configurationRevision: 2, record }), upstream);
+      await assertOpenApiResponse(req, res);
+      return res.json();
+    };
+    expect(await invoke()).toMatchObject({ source: "mock", configurations: [{ id: cfg.id }], history: [] });
+    expect((await invoke("&target=test-suite")).setup.datasets[0]).toMatchObject({ id: "suite", version: 3 });
+    const start = () => invoke("&target=test-suite&revision=7:1&dataset_id=suite&dataset_version=3", "POST");
+    const first = (await start()).run;
+    expect(first.status).toBe("RUNNING");
+    expect((await start()).run.id).toBe(first.id);
+    const path = "&run=" + first.id;
+    const calls = upstream.mock.calls.length;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse(first.createdAt) + 4000);
+    try {
+      expect((await invoke(path)).run).toMatchObject({ status: "COMPLETED", completed: 10 });
+      expect((await invoke(path + "&report=true")).report).toMatchObject({ matched: 9, mismatches: 1, errors: 0 });
+    } finally { clock.mockRestore(); }
+    expect(upstream.mock.calls).toHaveLength(calls);
+    expect(record).not.toHaveBeenCalled();
+    expect((await invoke()).history).toHaveLength(1);
+    expect((await invoke("", "GET", "real")).history).toEqual([]);
+    expect((await invoke(path, "GET", "real")).error.code).toBe("evaluation_not_found");
+    expect(upstream.mock.calls.every(([, init]) => init?.method !== "POST")).toBe(true);
+  });
   it("returns a labeled mock run and report when V3 has no Evaluate URL", async () => {
     const docs = new Map<string, unknown>();
     const database = {

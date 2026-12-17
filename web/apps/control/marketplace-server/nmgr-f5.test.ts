@@ -24,6 +24,7 @@ function fixture() {
       return { scanner: structuredClone(s) };
     }
     if (resource === "projects") {
+      if (!id && method === "GET") return { projects: structuredClone([...projects.values()]), next: null };
       if (method === "POST") { const id = crypto.randomUUID(); projects.set(id, { id, ...body }); return { id }; }
       const p = projects.get(id!); if (!p) throw new Error("missing project");
       if (method === "PATCH") Object.assign(p, body);
@@ -90,6 +91,25 @@ describe("V2 F5 lifecycle", () => {
     const publish = f.calls.find(c => c.method === "PATCH" && c.path.includes("/versions/"));
     expect(publish?.body).toEqual({ published: true, push: false });
     await f.cmd(user, { type: "create", draft: { ...draft, id: "f5-profile", kind: "Profile", refs: [draft.id] } });
+    await f.cmd(user, { type: "action", id: "f5-profile", action: "request-evaluation" });
+    await expect(f.cmd(tech, { type: "evaluate", id: "f5-profile", dataset: "missing-cases" })).rejects.toThrow(/requires uploaded custom cases/);
+    await expect(f.cmd(tech, { type: "evaluate", id: "f5-profile", dataset: "not-blocking", cases: [{ input: "hello", expected: "allow", phase: "input" }] })).rejects.toThrow(/blocking F5 Profile/);
+    await expect(f.cmd(tech, { type: "evaluate", id: "f5-profile", dataset: "wrong-direction", cases: [{ input: "hello", expected: "block", phase: "output" }] })).rejects.toThrow(/configured Scanner directions/);
+    await f.cmd(tech, { type: "evaluate", id: "f5-profile", dataset: "f5-profile-cases.json", cases: [
+      { input: "secret", expected: "block", phase: "input" }, { input: "hello", expected: "allow", phase: "input" },
+    ] });
+    const evaluated = await f.advance("f5-profile");
+    expect(evaluated.state.entities.find(e => e.id === "f5-profile")).toMatchObject({
+      status: "TEST PASSED", runs: [{ passed: true, cases: 2, dataset: "f5-profile-cases.json",
+        evidence: { source: "F5", status: "passed", results: [
+          { caseId: "case-1", passed: true, expectedDecision: "block", actualDecision: "block" },
+          { caseId: "case-2", passed: true, expectedDecision: "allow", actualDecision: "allow" },
+        ] },
+        report: { metrics: { accuracy: 100, precision: 1, recall: 1, f1: 1, falsePositiveRate: 0 }, interaction: { multipleMatches: 0, falsePositives: 0 } } }],
+    });
+    expect(evaluated.state.entities.find(e => e.id === "f5-profile")?.runs[0]?.report?.guardrailBreakdown).toEqual([
+      { guardrailId: draft.id, name: "F5 Control", total: 2, passed: 2, failed: 0, errors: 0 },
+    ]);
     await f.cmd(user, { type: "action", id: "f5-profile", action: "request" });
     await f.cmd(approver, { type: "action", id: "f5-profile", action: "approve" });
     expect((await f.service.snapshot(user)).state.entities.find(e => e.id === "f5-profile")?.deployed).toBeNull();
@@ -103,6 +123,7 @@ describe("V2 F5 lifecycle", () => {
     expect(scanner.name).toBe("F5 Control");
     expect(project.name).toBe("F5 Control");
     expect(project.friendlyId).toBe("mp-f5-profile-v1");
+    expect([...f.projects.values()].filter(item => item.friendlyId === "mp-f5-profile-v1")).toHaveLength(1);
     expect([...f.projects.values()].some(p => p.name === "F5 Control (Marketplace check)" && /^mp-f5-control-v1-[a-z0-9]+$/.test(p.friendlyId))).toBe(true);
     expect(scanner.availability.global).toBe(false);
     expect(scanner.availability.projectIds).toContain(project.id);

@@ -44,7 +44,7 @@ type Status = {
   connectionRevision?: string;
   manualConfiguration?: boolean;
   persistence?: string;
-  advanced?: Partial<Record<Option, string>>;
+  advanced?: Partial<Record<Option, string>> & { evaluationExecutionMode?: "real" | "mock" };
   evaluationLogs?: EvaluationLog[];
   evaluationPolicy?: { manualSetup?: boolean; deploymentUrl: "missing" | "invalid" | "configured"; approvedAlternates: number; invalidAlternates: number; tokenPinned: boolean };
 };
@@ -133,7 +133,9 @@ export function ConnectionSetup({
     [busy, setBusy] = useState(false);
   const [error, setError] = useState(initialError);
   const [testing, setTesting] = useState<Probe | null>(null);
-  const [savingEvaluation, setSavingEvaluation] = useState<"save" | "restore" | null>(null);
+  const [savingEvaluation, setSavingEvaluation] = useState<"save" | "restore" | "mode" | null>(null);
+  const [modeChoice, setModeChoice] = useState<"real" | "mock" | null>(null);
+  const activeMode = status?.advanced?.evaluationExecutionMode ?? "real";
   const [backupAction, setBackupAction] = useState<"export" | "import" | null>(null);
   const [backupNotice, setBackupNotice] = useState("");
   const backupInput = useRef<HTMLInputElement>(null);
@@ -227,20 +229,28 @@ export function ConnectionSetup({
       setTesting(null);
     }
   }
-  async function updateEvaluation(restore = false) {
-    if (working || (!restore && !values.evaluationUrl.trim())) return;
-    setSavingEvaluation(restore ? "restore" : "save");
+  async function updateEvaluation(action: "save" | "restore" | "mode" = "save") {
+    const restore = action === "restore";
+    if (working || (action === "save" && !values.evaluationUrl.trim())) return;
+    setSavingEvaluation(action);
     setResults(current => {
       const next = { ...current };
       delete next.evaluationUrl;
       return next;
     });
     try {
-      await runtimeRequest<Status>("/api/nmgr/connection/evaluation", {
+      const updated = await runtimeRequest<Status>("/api/nmgr/connection/evaluation", {
         method: restore ? "DELETE" : "POST",
         headers: { "Content-Type": "application/json", ...(status?.connectionRevision ? { "X-Marketplace-Connection": status.connectionRevision } : {}) },
-        ...(!restore ? { body: JSON.stringify({ evaluationUrl: values.evaluationUrl.trim(), ...(options.evaluationTls && { evaluationTls: options.evaluationTls }) }) } : {}),
+        ...(!restore ? { body: JSON.stringify(action === "mode" ? { evaluationExecutionMode: modeChoice } :
+          { evaluationUrl: values.evaluationUrl.trim(), ...(options.evaluationTls && { evaluationTls: options.evaluationTls }) }) } : {}),
       });
+      setStatus(previous => ({ ...previous, ...updated }));
+      if (action === "mode") {
+        setModeChoice(null);
+        setResults(current => ({ ...current, evaluationUrl: { ok: true, message: modeChoice === "mock" ? "Mock execution enabled. Configurations and datasets stay live." : "Live execution enabled." } }));
+        return;
+      }
       setValues(current => ({ ...current, evaluationUrl: "" }));
       setOptions(current => ({ ...current, evaluationTls: "" }));
       setResults(current => ({ ...current, evaluationUrl: { ok: true, message: restore ? (status?.evaluationPolicy?.manualSetup ? "Saved Evaluate URL cleared." : "Saved fallback cleared. See the deployment URL below.") : "Evaluate URL verified and saved. It is now active for this workspace." } }));
@@ -405,12 +415,26 @@ export function ConnectionSetup({
                 <Button type="button" variant="outline" size="sm" disabled={disabled || !values.evaluationUrl.trim()} onClick={() => void updateEvaluation()}>
                   {savingEvaluation === "save" ? "Saving Evaluate…" : status?.evaluationPolicy?.manualSetup ? "Save Evaluate URL" : "Save Evaluate fallback"}
                 </Button>
-                {evaluationOverride?.overridden && <Button type="button" variant="ghost" size="sm" disabled={disabled} onClick={() => void updateEvaluation(true)}>
+                {evaluationOverride?.overridden && <Button type="button" variant="ghost" size="sm" disabled={disabled} onClick={() => void updateEvaluation("restore")}>
                   {savingEvaluation === "restore" ? "Restoring…" : "Use deployment Evaluate URL"}
                 </Button>}
               </div>
             </>}
-            {status?.manualConfiguration !== false && <p className="nm-muted">Workspace members can run evaluations and view reports.</p>}
+            {status?.manualConfiguration !== false && <>
+              <label className="nm-connection-option">Evaluation execution mode
+                <select aria-label="Evaluation execution mode" value={modeChoice ?? activeMode} disabled={disabled}
+                  onChange={event => { setModeChoice(event.target.value as "real" | "mock"); setResults({}); }}>
+                  <option value="real">Live · Run on Evaluate</option>
+                  <option value="mock">Mock · Simulate runs and reports</option>
+                </select>
+              </label>
+              <p className="nm-muted">Configurations, datasets and uploads use the live Evaluate service in both modes. Mock results cannot approve a Guardrail. This setting applies to everyone using this connection.</p>
+              <div className="nm-actions">
+                <Button type="button" variant="outline" size="sm" disabled={disabled || !modeChoice || modeChoice === activeMode}
+                  onClick={() => void updateEvaluation("mode")}>{savingEvaluation === "mode" ? "Saving mode…" : "Save execution mode"}</Button>
+                <span className="nm-muted">Active mode · {activeMode === "mock" ? "Mock" : "Live"}</span>
+              </div>
+            </>}
             {status?.manualConfiguration !== false && <details className="nm-evaluation-log">
               <summary>Evaluate activity log{status?.evaluationLogs?.length ? ` · ${status.evaluationLogs.length}` : ""}</summary>
               {!status?.evaluationLogs?.length ? <p className="nm-muted">No events on this server yet.</p> : <ul aria-label="Evaluate activity">

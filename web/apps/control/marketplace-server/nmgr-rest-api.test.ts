@@ -365,3 +365,37 @@ it("includes real Profile deployment evaluations in history and detail", async (
   expect(await (await request("/evaluations?resourceId=profile-one")).json()).toMatchObject({ items: [{ id: "profile-run", resourceId: "profile-one" }], pagination: { total: 1 } });
   expect(await (await request("/evaluations/profile-run")).json()).toMatchObject({ item: { id: "profile-run", resourceId: "profile-one" } });
 });
+
+it("submits a Profile for evaluation, queues its evaluation job and filters the Tech workbench by business facets", async () => {
+  const doc = storage.get(docKey());
+  const profile = doc.state.entities[2];
+  doc.authors["profile-one"] = "user";
+  profile.sourcePending = false; profile.provider = "NeMo"; profile.refs = ["guard-one"];
+  profile.attributes = { bu: "IBG", agent: "Customer", data: "Personal" }; profile.location = "SG";
+  profile.deployed = null; profile.deployedRefs = [];
+  const forbidden = await request("/profile-evaluation-candidates", "GET", undefined, "user");
+  expect(forbidden.status).toBe(403);
+
+  const requested = await request("/profiles/profile-one/evaluation-requests", "POST", { requestId: randomUUID(), expectedRevision: 4 }, "user");
+  expect(requested.status).toBe(200);
+  expect(await requested.json()).toMatchObject({ item: { id: "profile-one", status: "TEST READY" }, jobUrl: null });
+
+  const candidates = await request("/profile-evaluation-candidates?status=TEST%20READY&unit=ISS&bu=IBG&location=SG&agent=Customer&data=Personal%20data", "GET", undefined, "tech");
+  expect(candidates.status).toBe(200);
+  expect(await candidates.json()).toMatchObject({ items: [{ id: "profile-one" }], pagination: { total: 1 } });
+  const wrongFacet = await request("/profile-evaluation-candidates?bu=CBG", "GET", undefined, "tech");
+  expect(await wrongFacet.json()).toMatchObject({ items: [], pagination: { total: 0 } });
+
+  // The Tech evaluation command queues work immediately and returns a pollable job URL.
+  const revised = storage.get(docKey());
+  revised.jobs = {}; revised.bindings["profile-one@1"] = { guardrailId: "remote-profile", draftRevision: 3, draftSyncedAt: "2026-12-17T09:00:00Z" };
+  const currentRevision = revised.revision;
+  const started = await request("/profiles/profile-one/evaluations", "POST", { requestId: randomUUID(), expectedRevision: currentRevision, dataset: "Profile acceptance suite" }, "tech");
+  expect(started.status).toBe(202);
+  expect(started.headers.get("Location")).toBe("/api/nmgr/v1/jobs/profile-one");
+  expect(await started.json()).toMatchObject({ item: { id: "profile-one", status: "TEST READY" }, job: { status: "pending", purpose: "profile-evaluation", phase: "profile-evaluation-start" } });
+  const job = await request("/jobs/profile-one", "GET", undefined, "tech");
+  expect(job.status).toBe(200);
+  expect(await job.json()).toMatchObject({ item: { id: "profile-one", status: "pending", purpose: "profile-evaluation" } });
+  expect((await request("/profiles/profile-one/evaluations", "POST", { requestId: randomUUID(), expectedRevision: currentRevision + 1, dataset: "Profile acceptance suite" }, "user")).status).toBe(403);
+});

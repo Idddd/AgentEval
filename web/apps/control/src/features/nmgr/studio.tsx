@@ -166,23 +166,21 @@ export function CheckboxFilter({
   );
 }
 export function WorkflowSteps({ item, releaseProfile = false }: { item: Entity; releaseProfile?: boolean }) {
-  const steps =
-    item.kind === "Profile"
-      ? ["Draft", "Sign-off requested", "Signed off", ...(releaseProfile ? ["Released"] : [])]
-      : [
-          "Draft",
-          "Evaluation ready",
-          "Evaluation passed",
-          "Sign-off requested",
-          "Signed off",
-          "Deployed",
-        ];
-  const states =
-    item.kind === "Profile"
-      ? ["DRAFT", "SIGNOFF REQUESTED", "SIGNED OFF", ...(releaseProfile ? ["DEPLOYED"] : [])]
-      : studioStatuses.filter((s) => s !== "TEST FAILED");
+  // V3 Profiles move through the same business evidence stages as Guardrails:
+  // Draft -> Evaluation ready -> Evaluation passed -> Sign-off requested -> Signed off.
+  // `releaseProfile` remains accepted for callers of the legacy mock renderer;
+  // activation after sign-off no longer adds a separate Profile step.
+  void releaseProfile;
+  const profile = item.kind === "Profile";
+  const steps = profile
+    ? ["Draft", "Evaluation ready", "Evaluation passed", "Sign-off requested", "Signed off"]
+    : ["Draft", "Evaluation ready", "Evaluation passed", "Sign-off requested", "Signed off", "Deployed"];
+  const states = profile
+    ? ["DRAFT", "TEST READY", "TEST PASSED", "SIGNOFF REQUESTED", "SIGNED OFF"]
+    : studioStatuses.filter((s) => s !== "TEST FAILED");
   const failed = item.status === "TEST FAILED";
-  const current = failed ? 2 : states.indexOf(item.status);
+  const fullyComplete = profile && item.status === "DEPLOYED";
+  const current = failed ? 2 : fullyComplete ? steps.length - 1 : Math.max(0, states.indexOf(item.status));
   return (
     <ol
       className="nm-steps"
@@ -192,13 +190,13 @@ export function WorkflowSteps({ item, releaseProfile = false }: { item: Entity; 
       {steps.map((label, i) => (
         <li
           key={label}
-          aria-current={i === current ? "step" : undefined}
-          className={`${i < current || item.status === "DEPLOYED" ? "complete" : ""} ${i === current ? "current" : ""} ${i === current && failed ? "failed" : ""}`}
+          aria-current={i === current && !fullyComplete ? "step" : undefined}
+          className={`${i < current || fullyComplete || (!profile && item.status === "DEPLOYED") ? "complete" : ""} ${i === current && !fullyComplete ? "current" : ""} ${i === current && failed ? "failed" : ""}`}
         >
           <span className="nm-step-node" aria-hidden="true">
             {i === current && failed ? (
               <X size={14} />
-            ) : i < current || item.status === "DEPLOYED" ? (
+            ) : i < current || fullyComplete || (!profile && item.status === "DEPLOYED") ? (
               <Check size={14} />
             ) : (
               i + 1

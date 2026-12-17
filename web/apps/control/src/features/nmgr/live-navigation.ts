@@ -11,11 +11,15 @@ export function readLiveLocation(): LiveLocation {
   if (!["Guardrail", "Profile"].includes(kind ?? "") || !views.has(view as View)) return fallback;
   return { kind: kind as Kind, view: view as View, selected: /^[a-z][a-z0-9-]{2,63}$/.test(rawId) ? rawId : "" };
 }
-export function writeLiveLocation(location: LiveLocation, history?: RouterHistory) {
+export function writeLiveLocation(location: LiveLocation, history?: RouterHistory, replace = false) {
   const url = new URL(window.location.href);
   url.hash = `${location.kind}/${location.view}/${location.selected}`;
   if (url.href !== window.location.href) {
-    if (history) history.push(url.pathname + url.search + url.hash, window.history.state);
+    const target = url.pathname + url.search + url.hash;
+    if (history) {
+      if (replace) history.replace(target, window.history.state);
+      else history.push(target, window.history.state);
+    } else if (replace) window.history.replaceState(window.history.state, "", url);
     else window.history.pushState(window.history.state, "", url); // Standalone component hosts without TanStack.
   }
   document.documentElement.scrollTop = 0;

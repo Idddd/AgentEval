@@ -121,6 +121,29 @@ it("tests Evaluate without saving and refreshes its activity log", async () => {
   expect(screen.getByText("reference-test")).toBeTruthy();
   expect(connected).not.toHaveBeenCalled();
 });
+it("saves only the execution mode and shows the active mode without re-entering the URL", async () => {
+  let mode = "real";
+  const fetcher = vi.fn(async (_url: string, init?: RequestInit) => {
+    if (init?.method === "POST") mode = JSON.parse(String(init.body)).evaluationExecutionMode;
+    return Response.json({ ...status, configured: { evaluationUrl: true }, advanced: { evaluationExecutionMode: mode } });
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<ConnectionSetup onConnected={() => {}} onRetry={() => {}} />);
+  await screen.findByText("Active mode · Live");
+  const select = screen.getByLabelText("Evaluation execution mode");
+  const save = screen.getByRole("button", { name: "Save execution mode" });
+  await waitFor(() => expect((select as HTMLSelectElement).disabled).toBe(false));
+  fireEvent.change(select, { target: { value: "mock" } });
+  fireEvent.click(save);
+  await screen.findByText("Active mode · Mock");
+  expect(fetcher).toHaveBeenCalledWith("/api/nmgr/connection/evaluation", expect.objectContaining({
+    method: "POST", body: JSON.stringify({ evaluationExecutionMode: "mock" }),
+  }));
+  await waitFor(() => expect((select as HTMLSelectElement).disabled).toBe(false));
+  fireEvent.change(select, { target: { value: "real" } });
+  fireEvent.click(save);
+  await screen.findByText("Active mode · Live");
+});
 it("offers direct Evaluate setup when deployment destinations are empty", async () => {
   const fetcher = vi.fn(async () => Response.json({ ...status, evaluationPolicy: {
     manualSetup: true, deploymentUrl: "missing", approvedAlternates: 0, invalidAlternates: 0, tokenPinned: false,

@@ -5,9 +5,10 @@ export function ResizableSheetContent({
   children,
   style,
   defaultWidth = 720,
+  fullScreen = false,
   storageKey = "nmgr-detail-width",
   ...props
-}: ComponentProps<typeof SheetContent> & { defaultWidth?: number; storageKey?: string }) {
+}: ComponentProps<typeof SheetContent> & { defaultWidth?: number; storageKey?: string; fullScreen?: boolean }) {
   const [width, setWidth] = useState(defaultWidth);
   const [limit, setLimit] = useState(1440);
   const drag = useRef<{ x: number; width: number } | null>(null);
@@ -33,12 +34,12 @@ export function ResizableSheetContent({
       {...props}
       style={{
         ...style,
-        width: Math.min(width, limit),
+        width: fullScreen ? "100vw" : Math.min(width, limit),
         maxWidth: "100vw",
         transitionProperty: "opacity, transform",
       }}
     >
-      <div
+      {!fullScreen && <div
         className="nm-resize-handle"
         role="separator"
         aria-label="Resize detail panel"
@@ -78,7 +79,7 @@ export function ResizableSheetContent({
             );
           }
         }}
-      />
+      />}
       {children}
     </SheetContent>
   );

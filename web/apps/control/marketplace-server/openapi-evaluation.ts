@@ -9,7 +9,7 @@ const status = { type: "string", enum: ["RUNNING", "COMPLETED", "FAILED", "CANCE
 const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 const list = (items: object) => ({ type: "array", items });
 const obj = (properties: Record<string, object>, required = Object.keys(properties)) => ({ type: "object", properties, required, additionalProperties: false });
-const source = { type: "string", const: "mock", ...field("Present for simulated results when V3 has no Evaluate URL.", panel) };
+const source = { type: "string", const: "mock", ...field("Execution and reports are simulated. A returned catalog and its datasets still come from Evaluate.", panel) };
 const dataset = obj({ id, name: text, version: count, uploaded: { type: "boolean" }, cases: count, createdAt: text }, ["id", "name", "version"]);
 const history = { id, status, createdAt: text, target: id, targetName: text, targetVersion: count, configRevision: revision,
   dataset, configurationRevision: count };
@@ -34,9 +34,10 @@ const historyDocs = fields(`${panel} Recent runs selector.`, {
 
 export const independentEvaluationSchemas = {
   IndependentEvaluationCatalog: withFieldDocs(obj({
+    source,
     configurations: list(obj({ id, name: text, version: count }, ["id", "name"])),
     history: list(obj(history, historyRequired)),
-  }), {
+  }, ["configurations", "history"]), {
     ...fields(panel, {
       configurations: "All configurations from the connected Evaluate project, across upstream pages. An empty array means none are available.",
       "configurations.id": "Send as target when loading or starting the selected configuration.",

@@ -16,6 +16,7 @@ export const connectionSettingsSchema = z
       .optional(),
     databaseTls: z.enum(["url", "true"]).optional(),
     evaluationTls: z.enum(["skip", "verify"]).optional(),
+    evaluationExecutionMode: z.enum(["real", "mock"]).optional(),
     f5Tls: z.enum(["skip", "verify"]).optional(),
     nemoTls: z.enum(["skip", "verify"]).optional(),
     caMode: z.enum(["system", "custom"]).optional(),
@@ -85,6 +86,7 @@ export function connectionEnvironment(
     MARKETPLACE_V2_LOCAL_ACCESS: "false",
     MARKETPLACE_NEMO_AUTH_MODE: "token",
     MARKETPLACE_EVALUATION_TLS: overrides.evaluationTls || env.MARKETPLACE_EVALUATION_TLS || "skip",
+    MARKETPLACE_EVALUATION_EXECUTION_MODE: overrides.evaluationExecutionMode ?? "real",
     MARKETPLACE_F5_TLS: overrides.f5Tls || env.MARKETPLACE_F5_TLS || "skip",
     MARKETPLACE_NEMO_TLS: overrides.nemoTls || env.MARKETPLACE_NEMO_TLS || "skip",
   };

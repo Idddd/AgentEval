@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { NmgrPersistence } from "./nmgr";
 import { EvaluationRunHistory } from "./evaluation-run-history";
+import { simulatedExecution } from "./evaluation-simulation";
 import { EvaluationDatasetRegistry, mergeEvaluationDatasets, type EvaluationDataset } from "./evaluation-datasets";
 import { evaluationApiBase } from "./evaluation-connection";
 import { DeploymentError } from "./diagnostics";
@@ -310,16 +311,19 @@ export async function guardrailEvaluation(
       return await mockEvaluation(request, input, scope, scope.database);
     }
     const get = client(env, fetcher);
+    const simulated = !!scope.database && env.MARKETPLACE_V3_DEMO === "true" && env.MARKETPLACE_EVALUATION_EXECUTION_MODE === "mock";
     const records = scope.database ? new EvaluationRunHistory(scope.database, scope.workspace, input.guardrail,
-      input.version, apiBase(env), env.MARKETPLACE_EVALUATION_PROJECT_ID?.trim() ?? "") : undefined;
+      input.version, apiBase(env), env.MARKETPLACE_EVALUATION_PROJECT_ID?.trim() ?? "", simulated) : undefined;
     if (records && !input.target && !input.run) {
       if (request.method === "POST") return fail(422, "evaluation_target_required", "Select an evaluation configuration before starting a run.");
-      return json({ configurations: await evaluationCatalog(get), history: await records.recent() });
+      return json({ ...(simulated && { source: "mock" }), configurations: await evaluationCatalog(get), history: await records.recent() });
     }
     if (!records && input.target) return fail(422, "evaluation_request_invalid", "Configuration selection requires the V3 Evaluation page.");
     const savedRun = records && input.run ? await records.find(input.run) : undefined;
     if (records && input.run && !savedRun)
       return fail(404, "evaluation_not_found", "This run was not started from the selected Guardrail version.");
+    if (simulated && records && savedRun)
+      return await simulatedExecution(records, savedRun, input.offset, !!input.report);
     const bindings = records ? {} : readBindings(env), ref = `${input.guardrail}@${input.version}`;
     if (scope.demo && !Object.hasOwn(bindings, ref)) return fail(404, "evaluation_not_bound", "No independent evaluation is mapped to this demo guardrail revision.");
     const target = input.target ?? savedRun?.target ?? bindings[ref] ?? input.guardrail;
@@ -467,6 +471,16 @@ export async function guardrailEvaluation(
       if (input.revision !== config.revision) return fail(409, "evaluation_changed", "The evaluation configuration changed. Reload before starting a new run.");
       const datasetKey = requestedDataset ? `${requestedDataset.id}@${requestedDataset.version}` : "";
       const idempotencyKey = createHash("sha256").update(JSON.stringify(records ? [scope.workspace, ref, target, config.revision, datasetKey, key] : [scope.workspace, ref, key])).digest("hex");
+      if (simulated && records) {
+        const runId = "mock-" + createHash("sha256").update(JSON.stringify([idempotencyKey, override, scope.configurationRevision])).digest("hex");
+        const existing = await records.find(runId);
+        return await simulatedExecution(records, existing ?? {
+          id: runId, createdAt: new Date().toISOString(), status: "RUNNING",
+          target, targetName: config.name || target, targetVersion: config.version, configRevision: config.revision,
+          dataset: requestedDataset ?? configuredDatasets[0]!,
+          ...(scope.configurationRevision !== undefined && { configurationRevision: scope.configurationRevision }),
+        }, 0, false, true);
+      }
       const run = await get(targetPath + "/runs", runSchema, {
         key: idempotencyKey, configRevision: config.revision,
         ...(override && { endpoint: override }),
@@ -491,6 +505,7 @@ export async function guardrailEvaluation(
     }
     const history = records ? null : await get(`/guardrail-reports?config_id=${encodeURIComponent(target)}&config_version=${input.version}`, historySchema);
     return json({
+      ...(simulated && { source: "mock" }),
       setup: { ...(records && config.execution_mode === "guardrail" && { supportsEndpointSelection: true }),
         ...(records && input.includeEndpoints && config.execution_mode === "guardrail" ? await endpointOptions(get, config) : {}),
         revision: config.revision, target, demo: !!scope.demo, endpoint: config.default_endpoint?.guardrail_id ?? null,

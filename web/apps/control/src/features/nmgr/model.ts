@@ -22,8 +22,55 @@ export function roleForOwner(owner: string): Role {
   return accounts.includes(owner as Role) ? (owner as Role) : "User";
 }
 export const canAuthor = (role: Role) => role === "User";
+export type EvaluationCase = {
+  caseId: string;
+  passed: boolean;
+  actualDecision?: string | undefined;
+  expectedDecision?: string | undefined;
+  reason?: string | undefined;
+  policyId?: string | undefined;
+  name?: string | undefined;
+  phase?: string | undefined;
+  latencyMs?: number | undefined;
+  matchedRuleIds?: string[] | undefined;
+  guardrailResults?: Array<{ guardrailId: string; outcome: string; passed?: boolean | undefined }> | undefined;
+};
+export type ProfileEvaluationMetrics = {
+  accuracy: number;
+  precision: number | null;
+  recall: number | null;
+  f1: number | null;
+  falsePositiveRate: number | null;
+  p95LatencyMs: number | null;
+};
+export type ProfileGuardrailResult = {
+  guardrailId: string;
+  name: string;
+  total: number;
+  passed: number;
+  failed: number;
+  errors: number;
+};
+export type ProfileEvaluationInteraction = {
+  multipleMatches: number;
+  conflictingActions: number;
+  coverageGaps: number;
+  falsePositives: number;
+};
+export type ProfileEvaluationReport = {
+  metrics: ProfileEvaluationMetrics;
+  guardrailBreakdown: ProfileGuardrailResult[];
+  interaction: ProfileEvaluationInteraction;
+};
 export type Run = {
-  evidence?: { source: "NeMo" | "F5" | "Evaluate"; status: string; results: Array<{ caseId: string; passed: boolean; actualDecision?: string | undefined; reason?: string | undefined; [key: string]: unknown }>; failureReason: string | null };
+  evidence?: {
+    source: "NeMo" | "F5" | "Evaluate";
+    status: string;
+    results: EvaluationCase[];
+    failureReason: string | null;
+  };
+  report?: ProfileEvaluationReport;
+  datasetSource?: "acceptance-suite" | "custom";
   tester?: Role;
   configurationRevision?: number;
   id: string;
@@ -159,6 +206,7 @@ export type Audit = {
 };
 export type State = { entities: Entity[]; audit: Audit[] };
 export type Action =
+  | "request-evaluation"
   | "implement"
   | "test-pass"
   | "test-fail"
@@ -192,31 +240,42 @@ export function allowed(e: Entity, action: Action, role: Role): boolean {
         role === "IT Admin" &&
         ["DRAFT", "TEST FAILED"].includes(e.status)
       );
+    case "request-evaluation":
+      return (
+        role === "User" &&
+        e.kind === "Profile" &&
+        e.status === "DRAFT" &&
+        e.refs.length > 0
+      );
     case "test-pass":
     case "test-fail":
       return (
-        e.kind === "Guardrail" &&
         role === "IT Admin" &&
-        ["TEST READY", "TEST FAILED", "TEST PASSED"].includes(e.status)
+        (e.kind === "Guardrail"
+          ? ["TEST READY", "TEST FAILED", "TEST PASSED"].includes(e.status)
+          : e.kind === "Profile" &&
+            ["TEST READY", "TEST FAILED"].includes(e.status))
       );
     case "request":
       return (
         role === "User" &&
-        (e.kind === "Profile"
-          ? e.status === "DRAFT" && e.refs.length > 0
-          : e.status === "TEST PASSED" &&
-            e.runs[0]?.passed === true &&
-            e.runs[0]?.version === e.version &&
-            e.runs[0]?.configurationRevision ===
-              (e.configurationRevision ?? 0) &&
-            hasTechnicalPass(e))
+        // The browser-only V2 demo keeps its original direct Profile sign-off
+        // flow. The live V3 service enforces current passing evidence before it
+        // calls this transition (the model is shared with that mock sandbox).
+        ((e.kind === "Profile" && e.status === "DRAFT" && e.refs.length > 0) ||
+        e.status === "TEST PASSED" &&
+        e.runs[0]?.passed === true &&
+        e.runs[0]?.version === e.version &&
+        e.runs[0]?.configurationRevision ===
+          (e.configurationRevision ?? 0) &&
+        hasTechnicalPass(e))
       );
     case "approve":
     case "reject":
       return role === "User Admin" && e.status === "SIGNOFF REQUESTED";
     case "deploy":
       return (
-        e.kind === "Guardrail" &&
+        (e.kind === "Guardrail" || e.kind === "Profile") &&
         role === "IT Admin" &&
         e.status === "SIGNED OFF"
       );
@@ -271,6 +330,9 @@ export function transition(
       "This action is not available for the current role or status.",
     );
   const e: Entity = { ...current, updated: new Date().toISOString() };
+  if (action === "request-evaluation") {
+    e.status = "TEST READY";
+  }
   if (action === "implement") {
     if (e.kind === "Guardrail" && !options.policies?.length)
       throw new Error("Add at least one implemented policy.");

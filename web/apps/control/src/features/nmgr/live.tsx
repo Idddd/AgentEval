@@ -13,9 +13,7 @@ import { LiveRecordList } from "./live-record-list";
 import { OperationHistory } from "./operation-history";
 import { WorkflowSteps } from "./studio";
 import { GuardrailInfo } from "./guardrail-info";
-import { nemoPolicyError, NEMO_POLICY_SAMPLE } from "./nemo-policy";
-import { UnifiedConfigForm } from "../business-demo/unified-config-form";
-import { emptyConfig, type UnifiedConfig } from "../business-demo/evaluation";
+import { LiveConfigurationSheet } from "./live-configuration-sheet";
 import type { Entity, Kind, State, Role } from "./model";
 import { profilesUsingGuardrail, isTerminalStatus, sourceLabel, roleForOwner, isGuardrailCatalogEntry } from "./model";
 import type { NmgrActor, NmgrBinding, NmgrJob } from "../../../marketplace-server/nmgr";
@@ -24,10 +22,26 @@ import { runtimeFailure, runtimeRequest } from "@/lib/runtime-request";
 import { ConnectionSetup } from "./connection-setup";
 import { initialOwner, saveOwner } from "./demo-storage";
 import { readLiveLocation, writeLiveLocation } from "./live-navigation";
+import { canVisit, homeFor } from "./workbench";
 import { useRouter } from "@tanstack/react-router";
 import { IndependentEvaluation } from "./independent-evaluation";
+import { ProfileDetail } from "./profile-detail";
+import { GuardrailEvaluationList, ProfileEvaluationWorkbench } from "./profile-evaluation";
+import { currentProfileEvaluationPassed } from "./profile-review";
+import "./profile-evaluation.css";
 
 type Snapshot = { approvers?: string[]; upstreams?: Partial<Record<"nemo" | "f5" | "evaluation", { host: string; local: boolean }>>; evaluationJobs?: Record<string, NmgrJob & { resourceId: string }>; sourceErrors?: Record<string, { code: string; message: string; requestId: string }>; accessMode?: "local" | "authenticated" | "demo"; sources?: Array<"NeMo" | "F5">; revision: number; actor: NmgrActor; state: State; jobs: Record<string, NmgrJob>; bindings: Record<string, NmgrBinding> };
+function hasPendingJob(job?: NmgrJob) {
+  return job && (job.status === "pending" || job.status === "uncertain" || job.inflight || job.purpose === "draft-sync" && job.status !== "done");
+}
+function canCorrectDraft(job?: NmgrJob) {
+  return job?.purpose === "draft-sync" && job.status === "failed" && job.canCorrect && !job.inflight;
+}
+function canConfigure(item: Entity, snapshot: Snapshot) {
+  const job = snapshot.jobs[item.id];
+  return snapshot.actor.role === "IT Admin" && item.kind === "Guardrail" && !item.imported &&
+    ["DRAFT", "TEST FAILED"].includes(item.status) && (!hasPendingJob(job) || canCorrectDraft(job));
+}
 function sameObservationTarget(before: Snapshot | null, after: Snapshot | null, id: string) {
   if (!before || !after) return false;
   const target = (snapshot: Snapshot) => {
@@ -126,14 +140,21 @@ function LiveWorkspace({ demoRoles = false, role, independentEvaluation = false,
   const setSelected = (id: string) => navigate(kind, view, id);
   const [form, setForm] = useState<"create" | "edit" | "revise" | null>(null);
   const [createGuardrail, setCreateGuardrail] = useState(false);
-  const [config, setConfig] = useState<UnifiedConfig>(emptyConfig());
-  const [source, setSource] = useState<"NeMo" | "F5" | "">("");
+  const [configuration, setConfiguration] = useState<{ item: Entity; base: Snapshot } | null>(null);
+  const [savedConfiguration, setSavedConfiguration] = useState("");
+  const savedJob = snapshot?.jobs[savedConfiguration];
+  const syncNeedsAttention = savedJob?.purpose === "draft-sync" && savedJob.status !== "done";
+  useEffect(() => {
+    if (!savedConfiguration || syncNeedsAttention) return;
+    const timer = window.setTimeout(() => setSavedConfiguration(""), 6000);
+    return () => window.clearTimeout(timer);
+  }, [savedConfiguration, syncNeedsAttention]);
   const [reason, setReason] = useState("");
   const [remoteId, setRemoteId] = useState("");
   const [retire, setRetire] = useState<"cancel" | "decommission" | null>(null);
   const mounted = useRef(true);
   useEffect(() => {
-    const restore = () => { setLocation(readLiveLocation()); setForm(null); setCreateGuardrail(false); document.documentElement.scrollTop = 0; document.body.scrollTop = 0; };
+    const restore = () => { setLocation(readLiveLocation()); setForm(null); setCreateGuardrail(false); setConfiguration(null); setSavedConfiguration(""); document.documentElement.scrollTop = 0; document.body.scrollTop = 0; };
     window.addEventListener("popstate", restore);
     window.addEventListener("hashchange", restore);
     return () => { window.removeEventListener("popstate", restore); window.removeEventListener("hashchange", restore); };
@@ -141,6 +162,21 @@ function LiveWorkspace({ demoRoles = false, role, independentEvaluation = false,
   const requestHeaders = useMemo(() => ({ "Content-Type": "application/json", ...(demoRoles && role ? { "X-Marketplace-Role": role } : {}), ...(connectionRevision ? { "X-Marketplace-Connection": connectionRevision } : {}) }), [demoRoles, role, connectionRevision]);
   const headers = () => requestHeaders;
   const [dashboardRefresh, setDashboardRefresh] = useState(0);
+  // A role change can leave a bookmarked view behind from the previous
+  // workbench. Keep only views the new role can use; Tech's old Profile
+  // repository URL opens Profile Evaluation rather than the legacy list.
+  useEffect(() => {
+    if (!snapshot) return;
+    const actorRole = snapshot.actor.role;
+    if (canVisit(actorRole, location.kind, location.view)) return;
+    const next = actorRole === "IT Admin" && location.kind === "Profile"
+      ? { kind: "Profile" as const, view: "tests" as const, selected: location.selected }
+      : (() => { const [kind, view] = homeFor(actorRole); return { kind, view, selected: "" }; })();
+    setLocation(next);
+    setForm(null);
+    setCreateGuardrail(false); setConfiguration(null); setSavedConfiguration("");
+    writeLiveLocation(next, router?.history, true);
+  }, [snapshot, location.kind, location.view, location.selected, router]);
   const apply = (value: Snapshot) => {
     if (mounted.current && (!current.current || value.revision >= current.current.revision)) {
       const previous = current.current;
@@ -262,36 +298,37 @@ function LiveWorkspace({ demoRoles = false, role, independentEvaluation = false,
     return () => { mounted.current = false; queryAbort.current?.abort(); f5ImportAbort.current?.abort(); f5ImportAbort.current = null; window.clearInterval(timer); };
   }, []);
   useEffect(() => {
-    const item = snapshot?.state.entities.find(e => e.id === selected);
-    setConfig(item?.config ?? emptyConfig()); setSource(""); setReason(""); setRemoteId(""); setRetire(null);
+    setReason(""); setRemoteId(""); setRetire(null);
   }, [selected]);
   async function execute(command: Record<string, unknown>, onError?: (message: string) => void) {
     if (command.type === "reconcile" && current.current?.state.entities.find(e => e.id === command.id)?.provider === "F5") {
       advanceF5(command, current.current); return true;
     }
     const ownsWorkspace = !working.current;
-    if (!ownsWorkspace && command.type !== "evaluate") { setError("Workspace is synchronizing. Try again shortly."); return false; }
+    if (!ownsWorkspace && command.type !== "evaluate") { (onError ?? setError)("Workspace is synchronizing. Try again shortly."); return false; }
     if (ownsWorkspace) working.current = true;
     setBusy(true); setError(""); setNotice("");
     try {
       const saved = await send(command);
       const id = (command.draft as { id?: string } | undefined)?.id ?? command.id as string | undefined;
       const sync = id ? saved.jobs[id] : undefined;
-      setNotice(command.type === "evaluate" ? "" : saved.state.entities.find(e => e.id === id)?.sourcePending ? "Request saved. Tech will choose the source and configure the implementation before backend synchronization." : sync?.purpose === "draft-sync" ? sync.status === "done" ? "Saved and synchronized to an unpublished NeMo draft." : "Saved locally. NeMo synchronization needs attention; review the operation below." : "Saved to Marketplace. Backend operations continue below.");
+      setNotice(command.action === "implement" || command.type === "evaluate" ? "" : saved.state.entities.find(e => e.id === id)?.sourcePending ? "Request saved. Tech will choose the source and configure the implementation before backend synchronization." : sync?.purpose === "draft-sync" ? sync.status === "done" ? "Saved and synchronized to an unpublished NeMo draft." : "Saved locally. NeMo synchronization needs attention; review the operation below." : "Saved to Marketplace. Backend operations continue below.");
       return true;
     }
-    catch (e) { const message = e instanceof Error ? e.message : "Connection lost. Refresh to check the saved result before retrying."; setError(message); onError?.(message); try { apply(await read()); } catch {} return false; }
+    catch (e) { const message = e instanceof Error ? e.message : "Connection lost. Refresh to check the saved result before retrying."; (onError ?? setError)(message); try { apply(await read()); } catch {} return false; }
     finally { if (ownsWorkspace) working.current = false; setBusy(false); }
   }
   if (!snapshot) return error ? <ConnectionUnavailable error={error} retryLabel="Retry connection" onRetry={onReconnect ?? (() => { setError(""); void refresh(); })} /> : <p className="p-8" role="status">Connecting to the configured backend…</p>;
   const actor = snapshot.actor, state = snapshot.state, item = state.entities.find(e => e.id === selected), job = item ? snapshot.jobs[item.id] : undefined;
-  const pending = job && (job.status === "pending" || job.status === "uncertain" || job.inflight || job.purpose === "draft-sync" && job.status !== "done");
+  const pending = hasPendingJob(job);
   const runningResources = new Set(Object.values(snapshot.evaluationJobs ?? {}).filter(task => task.status === "pending").map(task => task.resourceId));
   const runningEvaluation = item && runningResources.has(item.id);
-  const canCorrect = job?.purpose === "draft-sync" && job.status === "failed" && job.canCorrect && !job.inflight;
+  const canCorrect = canCorrectDraft(job);
   const canEvaluateIndependently = (e: Entity) => independentEvaluationAvailable && actor.role === "IT Admin" && e.kind === "Guardrail" &&
     !e.imported && !e.sourcePending && !!e.provider && ["TEST READY", "TEST FAILED", "TEST PASSED", "DEPLOYED"].includes(e.status);
-  const rows = state.entities.filter(e => e.kind === kind && !isTerminalStatus(e.status) && (kind !== "Guardrail" || isGuardrailCatalogEntry(e)) && (view === "tests" ? actor.role === "IT Admin" && (["TEST READY", "TEST PASSED", "TEST FAILED"].includes(e.status) || canEvaluateIndependently(e)) : view === "signoff" ? e.status === "SIGNOFF REQUESTED" : view === "deploy" ? e.status === "SIGNED OFF" : true));
+  const rows = state.entities.filter(e => e.kind === kind && !isTerminalStatus(e.status) && (kind !== "Guardrail" || isGuardrailCatalogEntry(e)) &&
+    (view === "tests" ? (kind === "Profile" ? ["IT Admin", "User Admin"].includes(actor.role) : actor.role === "IT Admin" && (["TEST READY", "TEST PASSED", "TEST FAILED"].includes(e.status) || canEvaluateIndependently(e)))
+      : view === "signoff" ? e.status === "SIGNOFF REQUESTED" : view === "deploy" ? e.status === "SIGNED OFF" : true));
   const evaluationPanel = item && canEvaluateIndependently(item) ? <div className="nm-card nm-padding nm-live-panel">
     {view === "tests" && <h2>{item.name}</h2>}
     <IndependentEvaluation key={`${item.id}@${item.version}:${connectionRevision ?? ""}`} guardrail={item.id} version={item.version}
@@ -306,24 +343,29 @@ function LiveWorkspace({ demoRoles = false, role, independentEvaluation = false,
     })}
   </p> : null;
   const binding = item ? snapshot.bindings[`${item.id}@${item.version}`] : undefined;
-  function navigate(kind: Kind, view: View, selected = "") { const next = { kind, view, selected }; writeLiveLocation(next, router?.history); setLocation(next); setForm(null); setCreateGuardrail(false); }
+  function navigate(kind: Kind, view: View, selected = "") { const next = { kind, view, selected }; writeLiveLocation(next, router?.history); setLocation(next); setForm(null); setCreateGuardrail(false); setConfiguration(null); setSavedConfiguration(""); }
   function openGuardrailCreate() { setError(""); setCreateGuardrail(true); }
   function openRecord(record: Entity) { navigate(record.kind, "repository", record.id); }
-  const implementationSource = item?.sourcePending ? source || "NeMo" : item?.provider ?? "NeMo";
-  const implementationError = implementationSource === "NeMo" && config.scannerType === "custom" ? nemoPolicyError(config.content) : null;
-  const action = (name: string) => item && execute({ type: "action", id: item.id, action: name, ...(name === "implement" ? { config, provider: implementationSource } : {}), ...(name === "reject" ? { reason } : {}) });
+  const configurationJob = configuration?.base.jobs[configuration.item.id];
+  const staleConfiguration = !!configuration && (!sameObservationTarget(configuration.base, snapshot, configuration.item.id)
+    || !canConfigure(configuration.item, snapshot) || configuration.base.actor.id !== actor.id);
+  const configureButton = (entry: Entity) => canConfigure(entry, snapshot) && <Button
+    size={item ? "default" : "sm"} variant={item ? "default" : "outline"} disabled={busy}
+    onClick={() => { setSavedConfiguration(""); setConfiguration({ item: entry, base: snapshot }); }}>Configure</Button>;
+  const savedItem = state.entities.find(entry => entry.id === savedConfiguration);
+  const action = (name: string) => item && execute({ type: "action", id: item.id, action: name, ...(name === "reject" ? { reason } : {}) });
   const canCancel = !!item && !item.imported && actor.role === "User" && ["DRAFT", "TEST READY", "TEST FAILED", "TEST PASSED", "SIGNOFF REQUESTED"].includes(item.status);
   const canDecommission = !!item && !item.imported && actor.role === "User Admin" && ["SIGNED OFF", "DEPLOYED"].includes(item.status);
   async function retireRecord() {
     if (!item || !retire) return;
     if (await action(retire)) { setRetire(null); navigate(item.kind, "repository"); }
   }
-  const pageTitle = form ? `${form === "create" ? "New" : form === "revise" ? "Revise" : "Edit"} ${kind}${kind === "Guardrail" && form === "create" ? " Request" : ""}` : view === "dashboard" || view === "operations" ? "Guardrail Dashboard" : view === "audit" || view === "logs" ? "Trace" : view === "tests" ? `${kind} Evaluation` : view === "signoff" ? `${kind} Sign-Off` : view === "deploy" ? `${kind} Deployment` : kind === "Profile" ? "Configure Profiles" : actor.role === "IT Admin" ? "Guardrail Requests" : "Configure Guardrails";
+  const pageTitle = form ? `${form === "create" ? "New" : form === "revise" ? "Revise" : "Edit"} ${kind}${kind === "Guardrail" && form === "create" ? " Request" : ""}` : view === "dashboard" || view === "operations" ? "Guardrail Dashboard" : view === "audit" || view === "logs" ? "Trace" : view === "tests" ? `${kind} Evaluation` : view === "signoff" ? `${kind} Sign-Off` : view === "deploy" ? `${kind} Deployment` : kind === "Profile" ? (item ? "Profile Details" : "Configure Profiles") : actor.role === "IT Admin" ? "Guardrail Requests" : "Configure Guardrails";
   // Sign-off only exists while this revision can still be submitted. Once it
   // is requested, signed off or deployed the revision is finished, so the
   // button disappears instead of staying greyed out forever.
-  const signoffInPlay = !!item && !item.imported && ["DRAFT", "TEST READY", "TEST FAILED", "TEST PASSED"].includes(item.status);
-  const signoffReachable = item ? (item.kind === "Guardrail" ? item.status === "TEST PASSED" : item.status === "DRAFT") : false;
+  const signoffInPlay = !!item && !item.imported && (item.kind === "Profile" ? item.status === "TEST PASSED" : ["DRAFT", "TEST READY", "TEST FAILED", "TEST PASSED"].includes(item.status));
+  const signoffReachable = item ? (item.kind === "Guardrail" ? item.status === "TEST PASSED" : item.status === "TEST PASSED" && currentProfileEvaluationPassed(item)) : false;
   const canRequestSignoff = signoffInPlay && actor.role === "User" && !pending && signoffReachable;
   const signoffReason = !signoffInPlay || canRequestSignoff ? "" : pending
     ? "Wait for the current operation to finish."
@@ -335,7 +377,7 @@ function LiveWorkspace({ demoRoles = false, role, independentEvaluation = false,
     {actor.role === "User" && (!pending || canCorrect) && ["DRAFT", "TEST READY", "TEST FAILED", "TEST PASSED"].includes(item.status) && <Button variant="outline" disabled={busy} onClick={() => setForm("edit")}>Edit requirements</Button>}
     {actor.role === "User" && !pending && item.status === "DEPLOYED" && <Button disabled={busy} onClick={() => setForm("revise")}>Create revision</Button>}
     {actor.role === "IT Admin" && !pending && item.status === "SIGNED OFF" && <Button disabled={busy} onClick={() => void action("deploy")}>Release to {item.provider ?? "NeMo"}</Button>}
-    {actor.role === "IT Admin" && item.kind === "Guardrail" && (!pending || canCorrect) && ["DRAFT", "TEST FAILED"].includes(item.status) && <Button disabled={busy} onClick={() => document.getElementById("nmgr-implementation")?.scrollIntoView({ behavior: "smooth", block: "start" })}>Configure</Button>}
+    {configureButton(item)}
     {canCancel && <Button variant="outline" disabled={busy || !!pending} onClick={() => setRetire("cancel")}>Cancel {item.kind}</Button>}
     {canDecommission && <Button variant="outline" disabled={busy || !!pending} onClick={() => setRetire("decommission")}>Decommission {item.kind}</Button>}
     {(signoffInPlay || (actor.role === "User Admin" && item.status === "SIGNOFF REQUESTED")) && <div className="ml-auto flex flex-wrap items-center gap-2">
@@ -354,6 +396,13 @@ function LiveWorkspace({ demoRoles = false, role, independentEvaluation = false,
       <Button variant="outline" disabled={busy} onClick={() => setRetire(null)}>Keep record</Button>
     </div>
   </section> : null;
+  const backendStatusFor = (entry: Entity): ReactNode => {
+    const observation = observations[entry.id];
+    if (observation) return <BackendObservation value={observation} />;
+    const summary = backendSummary(entry, snapshot.jobs[entry.id], snapshot.bindings[`${entry.id}@${entry.version}`], runningResources.has(entry.id));
+    return summary ? <span className="nm-backend-summary">{summary}</span> : <span className="nm-muted">—</span>;
+  };
+  const jobNeedsAttention = !!job && (runningEvaluation || job.status === "failed" || job.status === "uncertain" || job.inflight);
   return <NmgrShell kind={kind} view={view} owner={actor.role} identity={actor.name} controlUnit={actor.unit} busy={busy} allowRoleSwitch={demoRoles} onOwner={value => onRole?.(value as Role)} onNavigate={navigate}
     title={pageTitle} description={error ? "Marketplace V3 · Connection or action requires attention" : `Marketplace V3${snapshot.accessMode === "local" ? " · Local test identity" : snapshot.accessMode === "demo" ? " · Demo role switching" : ""} · Sources: ${(snapshot.sources ?? ["NeMo"]).join(" / ")}`} actions={<div className="nm-actions">{onConfigure && <Button variant="outline" disabled={busy} onClick={onConfigure}>Connections</Button>}<Button variant="outline" disabled={busy} onClick={() => void refreshBackend()}>{querying ? "Querying backends…" : "Refresh backend status"}</Button></div>}>
     {snapshot.sourceErrors?.F5 && <p role="alert" className="nm-callout nm-connection-error mb-4">F5 unavailable: [{snapshot.sourceErrors.F5.code}] {snapshot.sourceErrors.F5.message} Reference: {snapshot.sourceErrors.F5.requestId}. NeMo remains available.</p>}
@@ -363,7 +412,27 @@ function LiveWorkspace({ demoRoles = false, role, independentEvaluation = false,
     {error && !createGuardrail && <p role="alert" className="nm-callout nm-connection-error mb-4">{error}</p>}{notice && <p role="status" className="nm-callout mb-4">{notice}</p>}
     {view === "dashboard" || view === "operations" ? <LiveDashboard key={JSON.stringify([actor.id, actor.role, actor.unit])} state={state} bindings={snapshot.bindings} actor={actor} headers={requestHeaders} refresh={dashboardRefresh} onCreate={openGuardrailCreate} onOpen={openRecord} />
     : view === "audit" || view === "logs" ? <section className="nm-card"><div className="nm-card-head"><h3>Operation History</h3><span>{state.audit.length} recorded actions</span></div><p className="nm-muted nm-padding">Marketplace configuration history. Runtime traffic traces are not connected (0).</p><div className="nm-scroll"><table><thead><tr><th>Time</th><th>Record</th><th>Actor</th><th>Action</th></tr></thead><tbody>{state.audit.map(a => <tr key={a.id}><td>{new Date(a.time).toLocaleString()}</td><td>{a.entity}</td><td>{a.actor}</td><td>{a.action}</td></tr>)}</tbody></table></div>{!state.audit.length && <p className="nm-empty">No recorded actions.</p>}</section>
-    : form ? <LiveForm key={`${form}:${selected}`} kind={kind} initial={form === "create" ? undefined : item} state={state} sources={snapshot.sources ?? ["NeMo"]} mode={form} controlUnit={actor.unit} approvers={snapshot.approvers ?? ["Control Unit Approver"]} busy={busy} onCancel={() => setForm(null)} onSave={async draft => { if (await execute({ type: form, draft })) { setSelected(draft.id); setForm(null); } }} />
+    : form ? <LiveForm key={`${form}:${selected}`} kind={kind} initial={form === "create" ? undefined : item} state={state} sources={snapshot.sources ?? ["NeMo"]} mode={form} controlUnit={actor.unit} approvers={snapshot.approvers ?? ["Control Unit Approver"]} busy={busy} onCancel={() => setForm(null)} onSave={async (draft, intent) => {
+      const saved = await execute({ type: form, draft });
+      if (!saved) return;
+      if (kind === "Profile") {
+        if (intent === "request-evaluation") {
+          const requested = await execute({ type: "action", id: draft.id, action: "request-evaluation" });
+          setNotice(requested ? "Changes saved successfully. Profile sent to Tech for evaluation." : "Changes saved as a draft. Request evaluation from Profile Details to retry.");
+        } else setNotice("Changes saved successfully.");
+      }
+      setSelected(draft.id); setForm(null);
+    }} />
+    : kind === "Profile" && view === "tests" && actor.role === "IT Admin" ? <ProfileEvaluationWorkbench items={rows.filter(entry => !entry.imported)} state={state} role={actor.role} selectedId={selected} busy={busy} job={job} commandError={error}
+      onSelect={id => setSelected(id)} onOpenGuardrail={id => { const target = state.entities.find(entry => entry.id === id); if (target) openRecord(target); }}
+      onRunEvaluation={async (target, input) => { const ok = await execute({ type: "evaluate", id: target.id, dataset: input.dataset, ...(input.cases ? { cases: input.cases } : {}) }); if (ok) setNotice("Profile evaluation started."); return ok; }}
+      onReconcile={async target => !!await execute({ type: "reconcile", id: target.id })} />
+    : kind === "Guardrail" && view === "tests" && actor.role === "IT Admin" && !item ? <GuardrailEvaluationList items={rows} onOpen={setSelected} />
+    : kind === "Profile" && view === "repository" && item && !item.imported && actor.role === "User" ? <ProfileDetail key={`${item.id}:${item.version}`} item={item} state={state} role={actor.role} busy={busy} job={job}
+      onBack={() => setSelected("")} onEdit={() => setForm("edit")} onRevise={() => setForm("revise")} onOpenGuardrail={id => { const target = state.entities.find(entry => entry.id === id); if (target) openRecord(target); }}
+      onCancelProfile={async () => { const ok = !!await action("cancel"); if (ok) { setNotice("Profile canceled."); navigate("Profile", "repository", ""); } return ok; }}
+      onRequestEvaluation={async () => { const ok = !!await action("request-evaluation"); if (ok) setNotice("Changes saved successfully. Profile sent to Tech for evaluation."); return ok; }}
+      onRequestSignoff={async () => { const ok = !!await action("request"); if (ok) setNotice("Sign-off requested."); return ok; }} />
     : item ? <div className="space-y-5"><Button variant="ghost" onClick={() => setSelected("")}><ArrowLeft size={16} />Back to list</Button>{upstreamStrip}{view === "tests" && evaluationPanel}<section className="nm-card nm-padding nm-full-detail nm-live-panel"><div className="nm-detail-head"><div><h2>{item.name}</h2><p className="nm-muted">{sourceLabel(item)} · {item.imported ? "External resource" : `Revision ${item.version}`}</p></div><LiveStatus item={item} /></div>{item.imported ? <p className="nm-callout">Imported from {item.provider ?? "NeMo"} · Managed in {item.provider ?? "NeMo"}. Missing ownership and location metadata are not supplied by the source. Workspace scope: {item.unit}.</p> : <WorkflowSteps item={item} releaseProfile />}{itemActions}{retirePanel}{item.imported ? <ImportedInfo item={item} state={state} onOpen={openRecord} /> : item.kind === "Guardrail" ? <GuardrailInfo item={item} state={state} policyJson={item.provider !== "F5" && item.config?.scannerType === "custom"} onProfile={id => { const profile = state.entities.find(e => e.id === id); if (profile) openRecord(profile); }} /> : <div className="nm-info"><section><h3>Use Case</h3><p className="nm-info-description">{item.description}</p></section><section><h3>Ownership &amp; scope</h3><dl className="nm-info-facts">{[["Control Unit", item.unit], ["Location", item.location], ["Custodian", item.custodian], ["Published revision", item.deployed === null ? "Not published" : `v${item.deployed}`]].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl></section></div>}
       {item.imported?.f5 && <F5CatalogDetails item={item} state={state} bindings={snapshot.bindings} onOpen={openRecord} />}
       {item.kind === "Profile" && !item.imported?.f5 && <section><h3>{item.imported ? "NeMo Policy bindings (draft)" : "Guardrails"}</h3><ul className="nm-live-refs">{item.imported ? item.imported.policyBindings.map((ref, index) => {
@@ -371,15 +440,47 @@ function LiveWorkspace({ demoRoles = false, role, independentEvaluation = false,
         return <li key={`${ref.policyId}:${index}`}>{target ? <button className="nm-link" onClick={() => openRecord(target)}>{target.name}</button> : <span>{ref.policyId} · Not available in this workspace</span>}<small>{ref.policyId} · Version {ref.policyVersion}</small></li>;
       }) : item.refs.map(id => <li key={id}><button className="nm-link" onClick={() => { const target = state.entities.find(e => e.id === id); if (target) openRecord(target); }}>{state.entities.find(e => e.id === id)?.name ?? id}</button><small>{id}</small></li>)}</ul></section>}
       <BackendObservation value={observations[item.id]} />
-      {item.imported ? <ImportedStatus item={item} /> : item.sourcePending ? <p className="nm-callout">Source is pending Tech selection. No backend resource has been created.</p> : item.provider !== "F5" && <DraftSyncStatus job={job} binding={binding} />}
-      {binding && <div className="nm-callout"><p>{item.provider ?? "NeMo"} resource: {binding.f5?.scannerId ?? binding.f5?.packageId ?? binding.f5?.projectId ?? binding.policyId ?? binding.guardrailId ?? "Awaiting release"}</p>{binding.f5?.versionId && <p>Evaluated version: {binding.f5.versionId}</p>}<p>Published version: {binding.publishedVersion ?? binding.version ?? "None"}</p>{binding.publishedRefs && <p>Approved policy versions: {Object.values(binding.publishedRefs).map(ref => `${ref.policyId}@${ref.policyVersion}`).join(", ")}</p>}{binding.released && <p>Configuration saved in {item.provider ?? "NeMo"}. Application traffic integration is configured separately.</p>}</div>}
-      {job && <div className="nm-callout" role="status"><p>{runningEvaluation ? "Evaluation running" : <>{item.provider ?? "NeMo"} operation: {job.phase} · {job.inflight ? "outcome pending verification" : job.status}</>}</p>{job.traceId && <p>Operation reference: {job.traceId}</p>}{job.message && <p className="nm-connection-error">{job.message}</p>}{(job.canResume ?? job.actor === actor.id) && (job.status === "uncertain" || job.status === "failed" || job.inflight) && <div className="space-y-2">{(item.provider === "F5" && job.phase.endsWith("-create") || job.phase === "sync-profile-save" && !binding?.guardrailId) && <label>Remote resource ID<Input value={remoteId} onChange={event => setRemoteId(event.target.value)} placeholder="Exact resource ID from the source backend" /></label>}<Button disabled={busy} onClick={() => void execute({ type: "reconcile", id: item.id, ...(remoteId.trim() ? { remoteId: remoteId.trim() } : {}) })}>Reconcile with {item.provider ?? "NeMo"}</Button></div>}</div>}
+      {item.sourcePending && <p className="nm-callout">Source is pending Tech selection. No backend resource has been created.</p>}
+      {jobNeedsAttention && job && <div className="nm-callout" role="status"><p>{runningEvaluation ? "Evaluation running" : <>{item.provider ?? "NeMo"} operation: {job.phase} · {job.inflight ? "outcome pending verification" : job.status}</>}</p>{job.message && <p className="nm-connection-error">{job.message}</p>}{(job.canResume ?? job.actor === actor.id) && (job.status === "uncertain" || job.status === "failed" || job.inflight) && <div className="space-y-2">{(item.provider === "F5" && job.phase.endsWith("-create") || job.phase === "sync-profile-save" && !binding?.guardrailId) && <label>Remote resource ID<Input value={remoteId} onChange={event => setRemoteId(event.target.value)} placeholder="Exact resource ID from the source backend" /></label>}<Button disabled={busy} onClick={() => void execute({ type: "reconcile", id: item.id, ...(remoteId.trim() ? { remoteId: remoteId.trim() } : {}) })}>Reconcile with {item.provider ?? "NeMo"}</Button></div>}</div>}
+      {!item.sourcePending && (item.imported || binding || job || item.provider !== "F5") && <details className="nm-backend-details">
+        <summary>Backend details</summary>
+        <div className="nm-backend-details-body">
+          {item.imported ? <ImportedStatus item={item} /> : item.provider !== "F5" && <DraftSyncStatus job={job} binding={binding} />}
+          {binding && <div className="nm-callout"><p>{item.provider ?? "NeMo"} resource: {binding.f5?.scannerId ?? binding.f5?.packageId ?? binding.f5?.projectId ?? binding.policyId ?? binding.guardrailId ?? "Awaiting release"}</p>{binding.f5?.versionId && <p>Evaluated version: {binding.f5.versionId}</p>}<p>Published version: {binding.publishedVersion ?? binding.version ?? "None"}</p>{binding.publishedRefs && <p>Approved policy versions: {Object.values(binding.publishedRefs).map(ref => `${ref.policyId}@${ref.policyVersion}`).join(", ")}</p>}{binding.released && <p>Configuration saved in {item.provider ?? "NeMo"}. Application traffic integration is configured separately.</p>}</div>}
+          {job && !jobNeedsAttention && <div className="nm-callout"><p>{item.provider ?? "NeMo"} operation: {job.phase} · {job.status}</p>{job.traceId && <p>Operation reference: {job.traceId}</p>}</div>}
+        </div>
+      </details>}
       {!item.imported && actor.role === "User Admin" && item.status === "SIGNOFF REQUESTED" && <div className="space-y-2"><label>Reason for rejection<Textarea value={reason} onChange={e => setReason(e.target.value)} /></label><Button variant="outline" disabled={busy || !reason.trim()} onClick={() => void action("reject")}>Reject</Button></div>}
     </section>
-    {!item.imported && actor.role === "IT Admin" && item.kind === "Guardrail" && (!pending || canCorrect) && ["DRAFT", "TEST FAILED"].includes(item.status) && <section id="nmgr-implementation" className="nm-card nm-padding nm-live-panel"><h3>Implementation</h3><label className="nm-select">Source<select aria-label="Source" value={implementationSource} disabled={busy || !item.sourcePending} onChange={event => setSource(event.target.value as "NeMo" | "F5" | "")}><option value="" disabled>Select source…</option>{[...new Set([...(snapshot.sources ?? ["NeMo"]), ...(!item.sourcePending ? [item.provider ?? "NeMo"] : [])])].map(value => <option key={value} value={value}>{value}</option>)}</select></label>{!item.sourcePending && <p className="nm-muted">The assigned source is fixed for this request and its revisions.</p>}{implementationSource && <UnifiedConfigForm config={config} sources={[]} onSources={() => {}} onChange={setConfig} customFormat={implementationSource === "NeMo" ? "nemo-policy" : "prompt"} customSample={NEMO_POLICY_SAMPLE} contentError={config.content.trim() ? implementationError : null} />}<p className="nm-muted">{implementationSource === "F5" ? "F5 executes keywords, regex and GenAI instructions. Custom content is the detection instruction for F5 GenAI. Version names use letters, numbers, underscores or hyphens." : "Keywords and regex are executed by NeMo. Custom configuration must be a complete NeMo Policy JSON definition with acceptance tests."}</p><Button disabled={busy || !implementationSource || !!implementationError} onClick={() => void action("implement")}>Save implementation</Button></section>}
     {view !== "tests" && evaluationPanel}
     {!item.imported && actor.role !== "User" && <TestResultsReview key={item.id} item={item} allowMockResults={false} defaultExpanded />}</div>
-    : <><LiveRecordList key={`${kind}:${view}`} items={rows} kind={kind} view={view} role={actor.role} onOpen={setSelected} onCreate={() => kind === "Guardrail" ? openGuardrailCreate() : setForm("create")} renderStatus={e => <LiveStatus item={e} />} renderBackend={e => runningResources.has(e.id) ? <span>Evaluation running</span> : <><BackendObservation value={observations[e.id]} />{e.imported ? <ImportedStatus item={e} /> : e.sourcePending ? <p className="nm-muted">Awaiting Tech source selection</p> : e.provider !== "F5" ? <DraftSyncStatus job={snapshot.jobs[e.id]} binding={snapshot.bindings[`${e.id}@${e.version}`]} /> : <p className="nm-muted">F5 workflow</p>}</>} />{view === "signoff" && actor.role === "User Admin" && <OperationHistory state={state} kind={kind} controlUnit={actor.unit} actor={actor.name} onOpen={setSelected} />}</>}
+    : <><LiveRecordList key={`${kind}:${view}`} items={rows} kind={kind} view={view} role={actor.role} onOpen={setSelected} onCreate={() => kind === "Guardrail" ? openGuardrailCreate() : setForm("create")} renderStatus={e => <LiveStatus item={e} />} renderBackend={backendStatusFor} renderActions={configureButton} />{view === "signoff" && actor.role === "User Admin" && <OperationHistory state={state} kind={kind} controlUnit={actor.unit} actor={actor.name} onOpen={setSelected} />}</>}
+    {configuration && <LiveConfigurationSheet item={configuration.item} sources={snapshot.sources ?? ["NeMo"]}
+      busy={busy} stale={staleConfiguration} onClose={() => setConfiguration(null)}
+      rejection={canCorrectDraft(configurationJob) ? configurationJob?.message || "Check your scanner settings." : undefined}
+      onSave={async (provider, config, onError) => {
+        const id = configuration.item.id;
+        const ok = await execute({ type: "action", action: "implement", id, config, provider }, onError);
+        const base = current.current;
+        if (!ok || !base) return;
+        const updated = base.state.entities.find(entry => entry.id === id);
+        if (updated && canCorrectDraft(base.jobs[id])) {
+          setConfiguration({ item: updated, base });
+          return;
+        }
+        setConfiguration(null);
+        setSavedConfiguration(id);
+      }} />}
+    {savedItem && <div role="status" className="fixed bottom-5 right-5 z-40 flex max-w-[min(30rem,90vw)] items-center gap-3 rounded-lg border bg-white p-4 shadow-lg">
+      <div className="min-w-0"><strong className="block truncate">{savedItem.name}</strong>
+        {savedItem.provider === "F5" ? "F5 configuration saved to Marketplace." :
+          savedJob?.purpose !== "draft-sync" ? "Configuration saved to Marketplace." :
+          savedJob.status === "done" ? "Saved and synced to an unpublished NeMo draft." :
+          savedJob.status === "pending" && !savedJob.inflight ? "Saved locally. Syncing the NeMo draft…" :
+          <>Saved locally. NeMo sync needs verification. <button className="nm-link" onClick={() => openRecord(savedItem)}>Review details</button></>}
+      </div>
+      <Button size="sm" variant="ghost" onClick={() => setSavedConfiguration("")}>Dismiss</Button>
+    </div>}
     {createGuardrail && <LiveCreateSheet state={state} sources={snapshot.sources ?? ["NeMo"]} controlUnit={actor.unit} approvers={snapshot.approvers ?? ["Control Unit Approver"]} busy={busy} error={error} onClose={() => setCreateGuardrail(false)} onSave={async draft => { if (await execute({ type: "create", draft })) navigate("Guardrail", "repository", draft.id); }} />}
   </NmgrShell>;
 }
@@ -400,8 +501,28 @@ function LiveStatus({ item }: { item: Entity }) {
 }
 
 function BackendObservation({ value }: { value?: ResourceObservation | undefined }) {
-  if (!value) return <span className="nm-muted">Not queried</span>;
+  if (!value) return null;
   return <div className="nm-live-observation"><p className="nm-connection-error">{value.message}</p>{value.remoteVersion && <small>Remote version: {value.remoteVersion}</small>}<small className="block">Checked: {new Date(value.checkedAt).toLocaleString()}</small></div>;
+}
+
+function backendSummary(item: Entity, job: NmgrJob | undefined, binding: NmgrBinding | undefined, running: boolean) {
+  if (running) return "Evaluation running";
+  if (item.imported) return item.imported.available ? "Read-only import" : "Imported resource unavailable";
+  if (item.sourcePending) return "Awaiting Tech source selection";
+  if (canCorrectDraft(job)) return "Draft rejected · correct and sync";
+  if (job?.purpose === "draft-sync" && (job.status === "uncertain" || job.status === "failed" || job.inflight)) return "Draft sync needs verification";
+  if (job?.purpose === "profile-evaluation" && job.status === "pending") return job.inflight ? "Verifying evaluation…" : "Evaluation in progress";
+  if (job && (job.status === "failed" || job.status === "uncertain" || job.inflight)) {
+    const phase = job.phase.replace(/-/g, " ");
+    return `${phase} · ${job.inflight ? "verifying" : job.status}`;
+  }
+  if (job?.purpose === "draft-sync" && job.status === "pending") return "Syncing draft…";
+  if (binding?.released || binding?.publishedVersion) return "Published";
+  if (item.provider !== "F5" && (binding?.draftSyncedAt || (job?.purpose === "draft-sync" && job.status === "done"))) return "Draft synced";
+  if (binding?.policyId || binding?.guardrailId) return "Draft available";
+  if (item.provider === "F5" && binding?.f5?.projectId) return "Project ready";
+  if (item.provider === "F5" && item.config) return "Configuration saved";
+  return "";
 }
 
 function DraftSyncStatus({ job, binding }: { job?: NmgrJob | undefined; binding?: NmgrBinding | undefined }) {

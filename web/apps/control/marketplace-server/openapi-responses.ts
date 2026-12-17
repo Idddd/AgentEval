@@ -20,7 +20,7 @@ const metadata = { name: text, description: text, policies: strings, refs: strin
 const connectionProperties = {
   saved: bool,
   configured: obj(Object.fromEntries(["nemoUrl", "nemoToken", "databaseUrl", "workspaceId", "caPem", "f5Url", "f5Token", "f5AdminIds", "evaluationUrl"].map(key => [key, bool]))),
-  advanced: obj({ evaluationTls: choice("skip", "verify"), f5Tls: choice("skip", "verify"), nemoTls: choice("skip", "verify"), databaseTls: choice("true", "url"), caMode: choice("system", "custom", "deployment"), f5Mode: choice("enabled", "disabled") }),
+  advanced: obj({ evaluationExecutionMode: choice("real", "mock"), evaluationTls: choice("skip", "verify"), f5Tls: choice("skip", "verify"), nemoTls: choice("skip", "verify"), databaseTls: choice("true", "url"), caMode: choice("system", "custom", "deployment"), f5Mode: choice("enabled", "disabled") }),
   connectionRevision: text, demoRoleSwitching: bool, manualConfiguration: bool, persistence: choice("persistent", "pod"),
 };
 
@@ -38,9 +38,14 @@ export const responseSchemas = {
       vendored: { anyOf: [bool, strings] },
       members: list(obj({ id: text, name: text, description: text, direction: text, type: text, version: text }, ["id", "name"])) }, ["scannerIds", "members"]) }, ["versions", "scannerBindings", "packageBindings"]),
   ImportedResource: obj({ remoteId: text, available: bool, publishedVersion: text, bindable: bool, checkedAt: text, policyBindings: list(importedRef), f5: ref("F5CatalogInfo") }, ["remoteId", "available", "checkedAt", "policyBindings"]),
-  EvaluationResult: obj({ caseId: text, passed: bool, actualDecision: text, reason: text }, ["caseId", "passed"], true),
+  EvaluationResult: obj({ caseId: text, passed: bool, actualDecision: text, expectedDecision: text, reason: text, policyId: text, name: text, phase: text, latencyMs: { type: "number", minimum: 0 }, matchedRuleIds: strings }, ["caseId", "passed"], true),
   EvaluationEvidence: obj({ source: evaluationSource, status: text, results: list(ref("EvaluationResult")), failureReason: { type: ["string", "null"] } }),
-  EvaluationRun: obj({ id: text, version, base: { type: ["integer", "null"], minimum: 1 }, dataset: text, passed: bool, start: text, end: text, cases: integer, tester: role, configurationRevision: integer, evidence: ref("EvaluationEvidence") }, ["id", "version", "base", "dataset", "passed", "start", "end", "cases"]),
+  ProfileEvaluationReport: obj({
+    metrics: obj({ accuracy: { type: "number" }, precision: { type: ["number", "null"] }, recall: { type: ["number", "null"] }, f1: { type: ["number", "null"] }, falsePositiveRate: { type: ["number", "null"] }, p95LatencyMs: { type: ["number", "null"] } }),
+    guardrailBreakdown: list(obj({ guardrailId: text, name: text, total: integer, passed: integer, failed: integer, errors: integer })),
+    interaction: obj({ multipleMatches: integer, conflictingActions: integer, coverageGaps: integer, falsePositives: integer }),
+  }),
+  EvaluationRun: obj({ id: text, version, base: { type: ["integer", "null"], minimum: 1 }, dataset: text, datasetSource: choice("acceptance-suite", "custom"), passed: bool, start: text, end: text, cases: integer, tester: role, configurationRevision: integer, evidence: ref("EvaluationEvidence"), report: ref("ProfileEvaluationReport") }, ["id", "version", "base", "dataset", "passed", "start", "end", "cases"]),
   Revision: obj(metadata, ["name", "description", "policies", "refs", "unit", "location", "mandatory", "attributes"]),
   Entity: obj({
     ...metadata, id: text, kind: choice("Guardrail", "Profile"), sourcePending: bool, sourceInstanceId: text,
@@ -54,7 +59,7 @@ export const responseSchemas = {
   PolicyBinding: obj({ ...importedRef.properties, f5: ref("F5ScannerRef") }, importedRef.required),
   Binding: obj({ draftSyncedAt: text, f5: ref("F5Binding"), policyId: text, revision: integer, publishedVersion: text, ruleIds: strings, rails: strings,
     guardrailId: text, draftRevision: integer, version: text, publishedRefs: map(ref("PolicyBinding")), released: bool }, []),
-  Job: obj({ id: text, resourceId: text, evaluationId: text, actor: text, phase: text, status: choice("pending", "failed", "uncertain", "done"), started: text, purpose: { type: "string", const: "draft-sync" },
+  Job: obj({ id: text, resourceId: text, evaluationId: text, actor: text, phase: text, status: choice("pending", "failed", "uncertain", "done"), started: text, purpose: choice("draft-sync", "profile-evaluation"),
     traceId: text, expectedRevision: integer, inflight: bool, message: text, runId: text, dataset: text, canCorrect: bool, canResume: bool }, ["actor", "phase", "status", "started", "canResume"]),
   Workspace: obj({ revision: integer, actor: ref("Actor"), sources: list(provider), sourceErrors: map(obj({ code: text, component: choice("f5"), message: text, requestId: text, settings: strings, details: ref("ErrorDetails") }, ["code", "component", "message", "requestId", "settings"])), accessMode: choice("demo", "authenticated", "local"), approvers: strings,
     state: obj({ entities: list(ref("Entity")), audit: list(ref("AuditEntry")) }), jobs: map(ref("Job")), evaluationJobs: map(ref("ResourceJob")), acceptedEvaluation: text,

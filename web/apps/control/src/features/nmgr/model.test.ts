@@ -172,23 +172,38 @@ it("preserves deployed snapshots and prevents business edits from changing techn
   expect(item.runs).toEqual(old.runs);
 });
 
-it("activates Profiles on approval without technical testing or deployment", () => {
+it("requires a passing Profile evaluation before sign-off and activates the approved revision", () => {
   let { state, id } = draft("Profile");
-  for (const role of accounts)
-    for (const action of ["implement", "test-pass", "deploy"] as const)
-      expect(() => transition(state, id, action, role, test)).toThrow();
+  expect(() => transition(state, id, "implement", "IT Admin", test)).toThrow();
+  for (const role of accounts.filter(role => role !== "User"))
+    expect(() => transition(state, id, "request-evaluation", role)).toThrow();
+
+  state = transition(state, id, "request-evaluation", "User");
+  expect(state.entities.find((e) => e.id === id)?.status).toBe("TEST READY");
+  expect(() => transition(state, id, "request", "User")).toThrow();
+  expect(() => transition(state, id, "test-pass", "User", test)).toThrow();
+
+  state = transition(state, id, "test-fail", "IT Admin", test);
+  expect(state.entities.find((e) => e.id === id)?.status).toBe("TEST FAILED");
+  expect(() => transition(state, id, "request", "User")).toThrow();
+
+  state = transition(state, id, "test-pass", "IT Admin", test);
+  expect(state.entities.find((e) => e.id === id)?.status).toBe("TEST PASSED");
+  expect(() => transition(state, id, "request", "IT Admin")).toThrow();
   state = transition(state, id, "request", "User");
-  state = transition(state, id, "reject", "User Admin", {
-    reason: "Clarify scope",
-  });
+  expect(state.entities.find((e) => e.id === id)?.status).toBe("SIGNOFF REQUESTED");
+  state = transition(state, id, "reject", "User Admin", { reason: "Clarify scope" });
   expect(state.entities.find((e) => e.id === id)?.status).toBe("DRAFT");
+  // Rejection invalidates the old evidence; V3 requires a fresh evaluation.
+  state = transition(state, id, "request-evaluation", "User");
+  state = transition(state, id, "test-pass", "IT Admin", test);
   state = transition(state, id, "request", "User");
   state = transition(state, id, "approve", "User Admin");
   expect(state.entities.find((e) => e.id === id)).toMatchObject({
     status: "SIGNED OFF",
     deployed: 2,
-    runs: [],
   });
+  expect(state.entities.find((e) => e.id === id)?.runs.length).toBe(3);
 });
 
 describe("terminal lifecycle states", () => {

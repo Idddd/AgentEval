@@ -29,7 +29,7 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
-it("reads scoped telemetry and pinned policy spans with the current connection and identity", async () => {
+it("reads scoped telemetry and pinned policy spans with past-tense outcome labels", async () => {
   const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
     expect(init?.headers).toEqual(headers);
     return Response.json(url.endsWith("/protection-mode") ? { profileId: profile.id, settings, proposals: [] } : summary);
@@ -38,10 +38,14 @@ it("reads scoped telemetry and pinned policy spans with the current connection a
   render(<LiveDashboard {...props} />);
   const scans = screen.getByRole("region", { name: "In Last 10 Minutes" });
   expect(await within(scans).findByText("12")).toBeTruthy();
-  expect(within(scans).getByText("Pass: 8")).toBeTruthy();
+  expect(within(scans).getByText("Passed: 8")).toBeTruthy();
   expect(within(scans).getByText("33.33 %")).toBeTruthy();
-  expect(within(scans).getByText("Modify: 0")).toBeTruthy();
+  expect(within(scans).getByText("Blocked: 4")).toBeTruthy();
+  expect(within(scans).getByText("Modified: 0")).toBeTruthy();
   expect(within(scans).getByText("Errors: —")).toBeTruthy();
+  expect(within(scans).queryByText("Pass: 8")).toBeNull();
+  expect(within(scans).queryByText("Block: 4")).toBeNull();
+  expect(within(scans).queryByText("Modify: 0")).toBeNull();
   expect(fetcher.mock.calls.map(([url]) => url)).toEqual(["/api/nmgr/v1/dashboard/summary"]);
   fireEvent.change(screen.getByLabelText("Control Unit"), { target: { value: "ISS" } });
   expect(screen.queryByRole("button", { name: "other-profile" })).toBeNull();
@@ -58,7 +62,7 @@ it("reads scoped telemetry and pinned policy spans with the current connection a
   expect(fetcher.mock.calls.map(([url]) => url)).toContain("/api/nmgr/v1/dashboard/summary?unit=ISS&detailProfile=local-profile");
 });
 
-it("discards late responses from a previous unit and clears measurements on read failure", async () => {
+it("discards late responses from a previous unit and falls back to visible counts on read failure", async () => {
   let resolve!: (response: Response) => void;
   let offline = false;
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
@@ -67,17 +71,19 @@ it("discards late responses from a previous unit and clears measurements on read
     return Response.json(summary);
   }));
   const view = render(<LiveDashboard {...props} />);
-  await screen.findByText("Pass: 8");
+  const profiles = () => within(screen.getByRole("region", { name: "Deployed Protection" })).getByText("Profiles").nextElementSibling?.textContent;
+  await waitFor(() => expect(profiles()).toBe("2"));
   fireEvent.change(screen.getByLabelText("Control Unit"), { target: { value: "ISS" } });
-  expect(screen.getByText("Pass: —")).toBeTruthy();
+  expect(profiles()).toBe("1");
   fireEvent.change(screen.getByLabelText("Control Unit"), { target: { value: "RMG" } });
-  await screen.findByText("Pass: 8");
-  await act(async () => resolve(Response.json({ ...summary, metrics: { ...metrics, passed: 777 } })));
-  expect(screen.queryByText("Pass: 777")).toBeNull();
+  await waitFor(() => expect(profiles()).toBe("2"));
+  await act(async () => resolve(Response.json({ ...summary, counts: { profiles: 999, guardrails: 1 } })));
+  expect(screen.queryByText("999")).toBeNull();
+  expect(profiles()).toBe("2");
   offline = true;
   view.rerender(<LiveDashboard {...props} refresh={1} />);
   expect((await screen.findByRole("alert")).textContent).toContain("Metrics offline");
-  expect(screen.getByText("Pass: —")).toBeTruthy();
+  expect(profiles()).toBe("1");
   expect(screen.getByRole("button", { name: "other-profile" })).toBeTruthy();
 });
 
@@ -89,8 +95,8 @@ it("polls without overlapping reads and cancels the outstanding request when lea
   const view = render(<LiveDashboard {...props} />);
   await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
   expect(fetcher).toHaveBeenCalledTimes(1);
-  await act(async () => finish(Response.json(summary)));
-  expect(screen.getByText("Pass: 8")).toBeTruthy();
+  await act(async () => finish(Response.json({ ...summary, counts: { profiles: 5, guardrails: 1 } })));
+  expect(within(screen.getByRole("region", { name: "Deployed Protection" })).getByText("Profiles").nextElementSibling?.textContent).toBe("5");
   await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
   expect(fetcher).toHaveBeenCalledTimes(2);
   const signal = fetcher.mock.calls[1]?.[1]?.signal;

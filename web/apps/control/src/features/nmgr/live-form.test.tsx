@@ -28,7 +28,7 @@ it.each(["Guardrail", "Profile"] as Kind[])("does not let User choose or submit 
   expect(screen.queryByLabelText("Source")).toBeNull();
   fireEvent.change(screen.getByLabelText("Name"), { target: { value: "New request" } });
   fireEvent.change(screen.getByLabelText(kind === "Guardrail" ? "Control intent" : "Use case"), { target: { value: "Secret protection" } });
-  fireEvent.click(screen.getByRole("button", { name: /^Save$/ }));
+  fireEvent.click(screen.getByRole("button", { name: kind === "Profile" ? "Save Draft" : /^Save$/ }));
   expect(onSave.mock.calls[0]?.[0]).not.toHaveProperty("provider");
 });
 
@@ -38,7 +38,7 @@ it.each(["Guardrail", "Profile"] as Kind[])("allocates a different ID for each n
   const submit = () => {
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Same name" } });
     fireEvent.change(screen.getByLabelText(kind === "Guardrail" ? "Control intent" : "Use case"), { target: { value: "Same intent" } });
-    fireEvent.click(screen.getByRole("button", { name: /^Save$/ }));
+    fireEvent.click(screen.getByRole("button", { name: kind === "Profile" ? "Save Draft" : /^Save$/ }));
   };
   const first = mount(); submit(); first.unmount();
   mount(); submit();
@@ -52,6 +52,6 @@ it.each([ ["Guardrail", "edit"], ["Guardrail", "revise"], ["Profile", "edit"], [
   const onSave = vi.fn(async (_draft: ReturnType<typeof toDraft>) => {});
   render(<LiveForm {...props} kind={kind} mode={mode} initial={initial} onSave={onSave} />);
   fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Renamed" } });
-  fireEvent.click(screen.getByRole("button", { name: /^Save$/ }));
-  expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ id: "existing-record", name: "Renamed" }));
+  fireEvent.click(screen.getByRole("button", { name: kind === "Profile" ? "Save Draft" : /^Save$/ }));
+  expect(onSave.mock.calls[0]?.[0]).toMatchObject({ id: "existing-record", name: "Renamed" });
 });

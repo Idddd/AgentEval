@@ -23,6 +23,16 @@ function fixture() {
   const remote = { sourceId: "source-a", adminIds: [], request: vi.fn(async (path: string) => { if (!responses[path]) throw Error("Unexpected path"); return structuredClone(responses[path]); }) };
   return { db, remote, responses, service: new NmgrService(db, "test", remote) };
 }
+async function passManagedProfile(f: ReturnType<typeof fixture>, id: string) {
+  const doc = (await f.db.readDocument<NmgrDocument>())!;
+  const profile = doc.state.entities.find(entity => entity.id === id)!;
+  profile.status = "TEST PASSED";
+  profile.runs = [{ id: "f5-profile-eval", version: profile.version, configurationRevision: profile.configurationRevision ?? 0, base: null, dataset: "f5-cases.json",
+    datasetSource: "custom", passed: true, start: "2026-12-17T09:00:00Z", end: "2026-12-17T09:01:00Z", cases: 1, tester: "IT Admin",
+    evidence: { source: "F5", status: "passed", results: [{ caseId: "case-1", passed: true, expectedDecision: "block", actualDecision: "block" }], failureReason: null },
+    report: { metrics: { accuracy: 100, precision: 1, recall: 1, f1: 1, falsePositiveRate: 0, p95LatencyMs: null }, guardrailBreakdown: [], interaction: { multipleMatches: 0, conflictingActions: 0, coverageGaps: 0, falsePositives: 0 } } }];
+  await f.db.writeDocument("", doc);
+}
 it("imports every page, exact versions and disabled/unresolved Project bindings without credentials or invented releases", async () => {
   const f = fixture(); const view = await f.service.importF5Resources(actor);
   assertOpenApiSchema("Workspace", view);
@@ -104,6 +114,7 @@ it("pins a new managed Profile to an imported published Scanner without inventin
   expect(scanner.config).toBeUndefined();
   const nemo = { request: vi.fn() };
   const created = await f.service.command(actor, { type: "create", expectedRevision: initial.revision, requestId: crypto.randomUUID(), draft: { id: "new-profile", kind: "Profile", name: "New Profile", description: "Use an existing Scanner", location: "ALL", mandatory: false, refs: [scanner.id], attributes: { bu: "", agent: "", data: "" }, threshold: 5 } }, nemo);
+  await passManagedProfile(f, "new-profile");
   const requested = await f.service.command(actor, { type: "action", action: "request", id: "new-profile", expectedRevision: created.revision, requestId: crypto.randomUUID() }, nemo);
   expect(requested.bindings["new-profile@1"]?.publishedRefs?.[scanner.id]?.f5).toMatchObject({ id: scannerId, version: versionId, direction: "request" });
   expect(nemo.request).not.toHaveBeenCalled();
@@ -113,6 +124,7 @@ it("keeps frozen published versions approvable and deployable after a newer draf
   const scanner = first.state.entities.find(e => e.kind === "Guardrail")!;
   const nemo = { request: vi.fn() };
   const created = await f.service.command(actor, { type: "create", requestId: crypto.randomUUID(), expectedRevision: first.revision, draft: { id: "frozen-profile", kind: "Profile", name: "Frozen", description: "Pin exact version", location: "ALL", mandatory: false, refs: [scanner.id], attributes: { bu: "", agent: "", data: "" }, threshold: 5 } }, nemo);
+  await passManagedProfile(f, "frozen-profile");
   await f.service.command(actor, { type: "action", action: "request", id: "frozen-profile", requestId: crypto.randomUUID(), expectedRevision: created.revision }, nemo);
   const draftId = "55555555-5555-4555-8555-555555555555";
   f.responses[`/scanners/${scannerId}`].scanner.versionMeta = { id: draftId, name: "next-draft", published: false };
