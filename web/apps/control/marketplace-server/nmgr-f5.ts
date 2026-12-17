@@ -6,7 +6,7 @@ import { scannerBody, scanEvidence, mergeProjectConfig, type F5Remote, type F5Sc
 import type { Entity } from "../src/features/nmgr/model";
 import type { NmgrBinding, NmgrJob } from "./nmgr";
 
-export type F5Binding = { sourceId: string; scannerId?: string; scannerName?: string; versionId?: string; projectId?: string };
+export type F5Binding = { sourceId: string; scannerId?: string; scannerName?: string; versionId?: string; projectId?: string; packageId?: string };
 export type F5Case = { input: string; expected: "allow" | "block"; phase: "input" | "output" };
 export type F5Work = { name: string; friendlyId?: string; scanner?: ReturnType<typeof scannerBody>; refs: F5ScannerRef[]; cases: F5Case[]; results: ReturnType<typeof scanEvidence>[]; accessIndex: number };
 const uuid = z.string().uuid();

@@ -13,9 +13,17 @@ export async function observeResource(e: Entity, binding: NmgrBinding | undefine
     if (e.provider === "F5") {
       if (!f5 || e.sourceInstanceId !== f5.sourceId || binding?.f5 && binding.f5.sourceId !== f5.sourceId) return result("source_changed", "Restore the original F5 connection before querying");
       const b = binding?.f5;
-      const id = e.kind === "Guardrail" ? b?.scannerId : b?.projectId;
+      const id = e.kind === "Guardrail" ? b?.scannerId ?? b?.packageId : b?.projectId;
       if (!id) return result("local_only", "No backend resource linked to this revision");
       if (e.kind === "Guardrail") {
+        if (!b?.scannerId && b?.packageId) {
+          const pkg = (await f5.request(`/scanner-packages/${encodeURIComponent(id)}`, "GET"))?.package;
+          if (pkg?.id !== id || typeof pkg?.name !== "string") throw new Error("Invalid scanner package response");
+          const stored = e.imported?.f5?.package;
+          if (stored && (pkg.name !== e.name ||
+            JSON.stringify([...(pkg.scannerIds ?? [])].sort()) !== JSON.stringify([...stored.scannerIds].sort()))) return changed();
+          return result("available", "Backend resource readable");
+        }
         const scanner = (await f5.request(`/scanners/${encodeURIComponent(id)}${b?.versionId && !e.imported ? `?version=${encodeURIComponent(b.versionId)}` : ""}`, "GET"))?.scanner;
         if (scanner?.id !== id || typeof scanner.versionMeta?.id !== "string") throw new Error("Invalid scanner response");
         const version = scanner.versionMeta.id;

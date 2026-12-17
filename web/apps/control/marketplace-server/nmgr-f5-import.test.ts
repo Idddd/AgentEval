@@ -18,6 +18,7 @@ function fixture() {
     [`/scanners/${scannerId}/versions`]: { versions: [{ id: versionId, name: "v2", published: true }, { id: olderId, name: "v1", published: true }] },
     "/projects?limit=100": { projects: [{ id: projectId }], next: null },
     [`/projects/${projectId}`]: { project: { id: projectId, name: "Real Project", deploymentStatus: "draft", config: { scanners: [{ id: scannerId, version: olderId, direction: "response", enabled: false, blocking: false, mode: "monitor", force: false }, { id: "unavailable-scanner", version: "latest", direction: "both", enabled: true }], packages: [{ id: "package-a", version: "latest" }], providers: [{ apiKey: "NEVER_PERSIST" }] } } },
+    "/scanner-packages?limit=100": { packages: [], next: null },
   };
   const remote = { sourceId: "source-a", adminIds: [], request: vi.fn(async (path: string) => { if (!responses[path]) throw Error("Unexpected path"); return structuredClone(responses[path]); }) };
   return { db, remote, responses, service: new NmgrService(db, "test", remote) };
@@ -35,6 +36,32 @@ it("imports every page, exact versions and disabled/unresolved Project bindings 
   expect((await f.service.importF5Resources(actor)).state.entities.map(e => e.id)).toEqual(view.state.entities.map(e => e.id));
   expect(f.remote.request.mock.calls.every(call => call.length === 1)).toBe(true);
   await expect(f.service.command(actor, { type: "action", action: "request", id: project.id, expectedRevision: (await f.service.snapshot(actor)).revision, requestId: crypto.randomUUID() }, { request: vi.fn() })).rejects.toThrow(/managed in F5/);
+});
+it("imports F5 Guardrail Packages as top-level Guardrails and keeps package members under the package", async () => {
+  const f = fixture();
+  const packageId = "55555555-5555-4555-8555-555555555555";
+  f.responses["/scanner-packages?limit=100"] = { packages: [{ id: packageId }], next: null };
+  f.responses[`/scanner-packages/${packageId}`] = {
+    package: { id: packageId, name: "F5 Recommended Pack", direction: "both", scannerIds: [scannerId],
+      scannerCounts: { request: 1, response: 1 }, source: { type: "vendor" }, vendored: true },
+    scanners: [{ id: scannerId, name: "Packaged Prompt Injection", description: "Member guardrail", direction: "both",
+      config: { type: "genai", input: "private" }, versionMeta: { id: versionId, name: "v2", published: true } }],
+  };
+  const view = await f.service.importF5Resources(actor);
+  const guardrails = view.state.entities.filter(e => e.kind === "Guardrail");
+  expect(guardrails).toHaveLength(1);
+  const pkg = guardrails[0]!;
+  expect(pkg).toMatchObject({ name: "F5 Recommended Pack", provider: "F5" });
+  expect(pkg.imported?.bindable).toBe(false);
+  expect(pkg.imported?.f5?.package).toMatchObject({
+    scannerIds: [scannerId], direction: "both", sourceType: "vendor", vendored: true,
+    members: [{ id: scannerId, name: "Packaged Prompt Injection", type: "genai", direction: "both", version: "v2" }],
+  });
+  expect(JSON.stringify(view)).not.toContain("private");
+  expect(Object.values(view.bindings).some(binding => binding.f5?.packageId === packageId)).toBe(true);
+  expect(view.state.entities.find(e => e.kind === "Guardrail" && e.imported?.remoteId === scannerId)).toBeUndefined();
+  assertOpenApiSchema("Workspace", view);
+  expect((await f.service.importF5Resources(actor)).state.entities.map(e => e.id)).toEqual(view.state.entities.map(e => e.id));
 });
 it.each(["shape", "cycle", "duplicate", "identity", "versions"])("retains the entire last snapshot when discovery fails: %s", async reason => {
   const f = fixture(); const first = await f.service.importF5Resources(actor);

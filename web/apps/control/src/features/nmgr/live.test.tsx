@@ -134,6 +134,36 @@ it("shows real F5 versions and exact disabled Project bindings with read-only dr
   expect(screen.getByText("Version Two")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Create revision" })).toBeNull();
 });
+it("distinguishes NeMo Policy, F5 Guardrail Package and F5 Custom Guardrail and shows package contents", async () => {
+  const meta = { available: true, checkedAt: "2026-11-09T00:00:00Z", policyBindings: [] };
+  const policy = liveEntity("nemo-policy", "Guardrail", { provider: "NeMo", status: "DRAFT", deployed: null,
+    imported: { ...meta, remoteId: "remote-policy" } });
+  const scanner = liveEntity("f5-custom", "Guardrail", { provider: "F5", sourceInstanceId: "f5", status: "DRAFT", deployed: null,
+    imported: { ...meta, remoteId: "remote-scanner", f5: { configType: "genai", versions: [{ id: "v1-id", name: "v1", published: true }], scannerBindings: [], packageBindings: [] } } });
+  const pkg = liveEntity("f5-package", "Guardrail", { provider: "F5", sourceInstanceId: "f5", status: "DRAFT", deployed: null,
+    imported: { ...meta, remoteId: "remote-package", f5: { versions: [], scannerBindings: [], packageBindings: [],
+      package: { direction: "both", scannerIds: ["member-1"], sourceType: "vendor", vendored: true,
+        members: [{ id: "member-1", name: "Packaged Guardrail", type: "genai", direction: "request", version: "v1" }] } } } });
+  const profile = liveEntity("f5-profile", "Profile", { provider: "F5", sourceInstanceId: "f5", status: "DRAFT", deployed: null,
+    imported: { ...meta, remoteId: "remote-project", f5: { versions: [], scannerBindings: [], packageBindings: [{ id: "remote-package", enabled: true }] } } });
+  window.history.replaceState(null, "", "/v3/guardrails#Guardrail/repository/");
+  serveWorkspace([policy, scanner, pkg, profile]); render(<NmgrMode />);
+  expect(await screen.findByRole("button", { name: "nemo-policy" })).toBeTruthy();
+  expect(screen.getAllByText("Policy").length).toBeGreaterThan(0);
+  expect(screen.getAllByText("Custom Guardrail").length).toBeGreaterThan(0);
+  expect(screen.getAllByText("Guardrail Package").length).toBeGreaterThan(0);
+  fireEvent.change(screen.getByRole("combobox", { name: "Provider" }), { target: { value: "F5" } });
+  expect(screen.queryByRole("button", { name: "nemo-policy" })).toBeNull();
+  expect(screen.getByRole("button", { name: "f5-custom" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "f5-package" })).toBeTruthy();
+  fireEvent.change(screen.getByRole("combobox", { name: "Type" }), { target: { value: "f5-guardrail-package" } });
+  expect(screen.queryByRole("button", { name: "f5-custom" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "f5-package" }));
+  const members = await screen.findByRole("table", { name: "F5 Guardrail Package members" });
+  expect(within(members).getByText("Packaged Guardrail")).toBeTruthy();
+  expect(screen.getByText(/1 guardrail in this package/)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "f5-profile" })).toBeTruthy();
+});
 it.each(["before", "after"])("retains NeMo backend observations when F5 import finishes %s the status query", async timing => {
   let revision = 1, imports = 0, readRevision = 0;
   let finishImport!: () => void;

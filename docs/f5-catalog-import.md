@@ -4,24 +4,25 @@
 
 ## 接入和页面
 
-配置服务端 `F5_API_URL=https://<host>`（也可继续使用 `https://<host>/backend/v1`；未带路径时会自动补 `/backend/v1`）和 `F5_API_TOKEN_FILE`（或 `F5_API_TOKEN`）。使用现有连接配置页或运行环境；Token 只保留在服务端。连接探测成功仅表示 Scanner 列表可读，完整导入还需要读取 Scanner 详情、版本和 Project 列表/详情的权限。
+配置服务端 `F5_API_URL=https://<host>`（也可继续使用 `https://<host>/backend/v1`；未带路径时会自动补 `/backend/v1`）和 `F5_API_TOKEN_FILE`（或 `F5_API_TOKEN`）。使用现有连接配置页或运行环境；Token 只保留在服务端。连接探测成功仅表示 Scanner 列表可读，完整导入还需要读取 Scanner 详情、版本、Scanner Package 列表/详情和 Project 列表/详情的权限。
 
 V3 加载工作区后，F5 导入独立在后台执行；“Refresh backend status”会重新导入。F5 请求不占用页面操作锁，NeMo 列表、创建与工作流仍走原来的服务。F5 导入失败显示独立错误，保留最后一次完整数据；真实空列表保持为空。页面读取仍需现有 Marketplace 身份验证。
 
 | F5 数据 | V3 页面 / 字段 |
 |---|---|
-| Scanner | Guardrail 列表和详情；`provider=F5` |
+| Scanner 不属于任何 package | Guardrail 列表和详情，类型为 **Custom Guardrail**；`provider=F5` |
+| ScannerPackage | Guardrail 列表和详情，类型为 **Guardrail Package**；`item.imported.f5.package.members[]` 保存包内 Guardrail 的名称、类型、方向和版本；`scannerIds[]` 保存 ID |
 | Scanner 当前版本及历史版本 | `item.imported.f5.currentVersionId`、`versions[]`；显示名称、精确 ID、发布状态、创建时间 |
 | Project | Configure Profiles 列表和详情 |
 | Project 直接 Scanner 引用 | `item.imported.f5.scannerBindings[]`；保留 ID、version、direction、enabled、blocking、mode、force |
-| Project 包引用 | `packageBindings[]` 保留 ID、版本及启用状态；不会推算包内 Scanner |
+| Project 包引用 | `packageBindings[]` 保留 ID、版本及启用状态；详情中可跳转到已导入的 package，并展示包内 Guardrail |
 | Project 部署状态 | `item.imported.f5.deploymentStatus` 原样显示；不伪造 Profile 发布版本、审批或运行状态 |
 
-导入项只读，在 F5 修改后重新刷新。已由 Marketplace 管理的记录不覆盖本地业务需求、审批、评测、任务和冻结绑定。旧连接的导入项保留在数据库，但在更换 F5 URL 后隐藏，避免混淆实例。可见资源按当前控制单元及现有 Tech 权限范围返回。
+导入项只读，在 F5 修改后重新刷新。已由 Marketplace 管理的记录不覆盖本地业务需求、审批、评测、任务和冻结绑定。旧连接的导入项保留在数据库，但在更换 F5 URL 后隐藏，避免混淆实例。可见资源按当前控制单元及现有 Tech 权限范围返回。V3 Guardrails 的 Provider 与 Type 徽标/筛选会区分 NeMo Policy、F5 Custom Guardrail 和 F5 Guardrail Package；V3 Profiles 显示 NeMo Guardrail 和 F5 Profile（Project）。
 
 Project 引用的历史版本不会自动升级。停用、没有读取权限或目录中不存在的 Scanner 引用也保留原始 ID/版本；无法解析时显示提示。`refs` 只提供可见本地记录的跳转，`scannerBindings` 才是源端绑定事实。未提供的字段保持缺省，页面显示 `—`，不生成默认业务数据。
 
-新建受管 Profile 可选择具有受支持方向和精确 UUID 的当前已发布 Scanner；审批时冻结该版本及方向。后续出现新版草稿不会阻断已冻结的历史发布版本；历史版本实际失效或撤销发布时会拒绝继续审批/部署。导入的 Project 本身不进入审批/部署流程，不推断其真实流量是否生效。
+新建受管 Profile 可选择具有受支持方向和精确 UUID 的当前已发布 Scanner；审批时冻结该版本及方向。后续出现新版草稿不会阻断已冻结的历史发布版本；历史版本实际失效或撤销发布时会拒绝继续审批/部署。导入的 Project 本身不进入审批/部署流程，不推断其真实流量是否生效。Package 内的 Scanner 只作为 Package 的成员展示，不作为顶层 Custom Guardrail，也不能被选为受管 Profile 的直接 Guardrail。
 
 ## 独立 API 与 Swagger
 
@@ -42,8 +43,10 @@ Project 引用的历史版本不会自动升级。停用、没有读取权限或
 - `/scanners/{id}/versions`
 - `/projects?limit=100[&cursor=...]`
 - `/projects/{id}`
+- `/scanner-packages?limit=100[&cursor=...]`
+- `/scanner-packages/{id}`
 
-Scanner 和 Project 列表使用 `next` 游标读取全部页面；版本接口返回完整 `versions` 数组。最多 1000 页，遇到重复资源、循环游标、身份或 schema 不匹配时停止并保留旧快照。详情读取最多并发 4 个资源。每个 F5 HTTP 请求有 20 秒超时，浏览器导入请求单独允许 120 秒，其余 API 仍使用 30 秒默认值。大目录部署需相应设置网关超时；浏览器超时不等于服务端已回滚，可刷新列表检查结果。
+Scanner、Project 和 Scanner Package 列表使用 `next` 游标读取全部页面；版本接口返回完整 `versions` 数组。最多 1000 页，遇到重复资源、循环游标、身份或 schema 不匹配时停止并保留旧快照。详情读取最多并发 4 个资源。`/scanner-packages/{id}` 返回的 `scanners` 是包内 Guardrail 摘要；`scannerIds` 和 `scanners` 中的 ID 用于从顶层 Custom Guardrail 中排除包成员。每个 F5 HTTP 请求有 20 秒超时，浏览器导入请求单独允许 120 秒，其余 API 仍使用 30 秒默认值。大目录部署需相应设置网关超时；浏览器超时不等于服务端已回滚，可刷新列表检查结果。
 
 ## 日志与故障隔离
 

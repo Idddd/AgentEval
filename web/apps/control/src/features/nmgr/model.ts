@@ -42,6 +42,25 @@ export type F5CatalogInfo = {
   deploymentStatus?: string;
   scannerBindings: Array<{ id: string; version?: string | undefined; direction?: string | undefined; enabled?: boolean | undefined; blocking?: boolean | undefined; mode?: string | undefined; force?: boolean | undefined }>;
   packageBindings: Array<{ id: string; version?: string | undefined; enabled?: boolean | undefined }>;
+  packageId?: string | null | undefined;
+  configType?: string | undefined;
+  package?: F5GuardrailPackage | undefined;
+};
+export type F5GuardrailPackageMember = {
+  id: string;
+  name: string;
+  description?: string | undefined;
+  direction?: string | undefined;
+  type?: string | undefined;
+  version?: string | undefined;
+};
+export type F5GuardrailPackage = {
+  scannerIds: string[];
+  scannerCounts?: Record<string, number> | undefined;
+  direction?: string | undefined;
+  sourceType?: string | undefined;
+  vendored?: boolean | string[] | undefined;
+  members: F5GuardrailPackageMember[];
 };
 export type Entity = {
   imported?: { remoteId: string; available: boolean; publishedVersion?: string; bindable?: boolean; checkedAt: string; f5?: F5CatalogInfo; policyBindings: Array<{ policyId: string; policyVersion: string; enabledRuleIds: string[]; enabledRails: string[] }> };
@@ -95,6 +114,37 @@ export function profilesUsingGuardrail(state: State, id: string) {
     profile.deployed !== null && profile.deployedRefs.includes(id));
 }
 export const sourceLabel = (item: Entity) => item.sourcePending ? "Pending Tech selection" : item.provider ?? "NeMo";
+export type CatalogType =
+  | "nemo-policy"
+  | "nemo-guardrail"
+  | "f5-custom-guardrail"
+  | "f5-guardrail-package"
+  | "f5-profile"
+  | "f5-package-member";
+export function catalogType(item: Entity): CatalogType {
+  const provider = item.provider ?? "NeMo";
+  if (item.kind === "Profile") return provider === "F5" ? "f5-profile" : "nemo-guardrail";
+  if (provider !== "F5") return "nemo-policy";
+  if (item.imported?.f5?.package) return "f5-guardrail-package";
+  if (item.imported?.f5?.packageId) return "f5-package-member";
+  return "f5-custom-guardrail";
+}
+export function catalogTypeLabel(item: Entity): string {
+  return catalogTypeName(catalogType(item));
+}
+export function catalogTypeName(type: CatalogType): string {
+  switch (type) {
+    case "nemo-policy": return "Policy";
+    case "nemo-guardrail": return "Guardrail";
+    case "f5-custom-guardrail": return "Custom Guardrail";
+    case "f5-guardrail-package": return "Guardrail Package";
+    case "f5-profile": return "Profile";
+    case "f5-package-member": return "Package Guardrail";
+  }
+}
+export function isGuardrailCatalogEntry(item: Entity) {
+  return item.kind === "Guardrail" && catalogType(item) !== "f5-package-member";
+}
 export function deployedEntity(item: Entity): Entity {
   const saved =
     item.deployed === null ? undefined : item.revisions?.[item.deployed];

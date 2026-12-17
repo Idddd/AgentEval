@@ -96,6 +96,7 @@ it("exposes an independent F5 import endpoint with scoped counts and a Swagger-v
     expect(init?.method).toBe("GET");
     if (String(url).endsWith("/scanners?limit=100")) return Response.json({ scanners: [{ id: "scanner-real" }] });
     if (String(url).endsWith("/projects?limit=100")) return Response.json({ projects: [{ id: "project-real" }] });
+    if (String(url).endsWith("/scanner-packages?limit=100")) return Response.json({ packages: [], next: null });
     if (String(url).endsWith("/scanners/scanner-real")) return Response.json({ scanner: { id: "scanner-real", name: "External Scanner", direction: "request", versionMeta: { id: "version-real", name: "v1", published: false } } });
     if (String(url).endsWith("/scanners/scanner-real/versions")) return Response.json({ versions: [{ id: "version-real", name: "v1", published: false }] });
     if (String(url).endsWith("/projects/project-real")) return Response.json({ project: { id: "project-real", name: "External Project", deploymentStatus: "draft", config: { scanners: [{ id: "scanner-real", version: "version-real", enabled: false }] } } });
@@ -112,7 +113,9 @@ it("exposes an independent F5 import endpoint with scoped counts and a Swagger-v
 });
 it("reports F5 catalog validation paths without payloads and keeps NeMo list access working", async () => {
   const f5Env = { ...env, F5_API_URL: "https://f5.internal/backend/v1", F5_API_TOKEN: "test-only-token" };
-  const remote: typeof fetch = async (url, init) => String(url).includes("/account/identity") ? fetcher(url, init) : Response.json({ scanners: "secret-raw-payload" });
+  const remote: typeof fetch = async (url, init) => String(url).includes("/account/identity") ? fetcher(url, init)
+    : String(url).endsWith("/scanner-packages?limit=100") ? Response.json({ packages: [], next: null })
+    : Response.json({ scanners: "secret-raw-payload" });
   const req = new Request("https://marketplace.internal/api/nmgr/v1/integrations/f5/imports", { method: "POST", headers: { Authorization: "Bearer user", Origin: "https://marketplace.internal", "Content-Type": "application/json" }, body: "{}" });
   const response = await nmgrApi(req, f5Env, remote); await assertOpenApiResponse(req, response);
   expect(response.status).toBe(502); const error = await response.json();

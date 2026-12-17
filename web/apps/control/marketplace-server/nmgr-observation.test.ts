@@ -40,6 +40,19 @@ it("queries F5 with its own connection and rejects changed source instances", as
   expect(await f.service.resourceStatus(actor, "control", f.remote)).toMatchObject({ status: "source_changed" });
   expect(f.f5.request).not.toHaveBeenCalled();
 });
+it("observes an imported F5 Guardrail Package through its package binding", async () => {
+  const f = fixture("F5"), entity = f.doc.state.entities[0]!;
+  entity.name = "Recommended Pack";
+  entity.imported = { remoteId: "package-id", available: true, checkedAt: "now", policyBindings: [],
+    f5: { versions: [], scannerBindings: [], packageBindings: [],
+      package: { scannerIds: ["member-1"], members: [{ id: "member-1", name: "Member" }] } } };
+  f.doc.bindings["control@1"] = { f5: { sourceId: "f5-instance", packageId: "package-id" } };
+  f.f5.request.mockResolvedValue({ package: { id: "package-id", name: "Recommended Pack", scannerIds: ["member-1"] } });
+  expect(await f.service.resourceStatus(actor, "control", f.remote)).toMatchObject({ status: "available" });
+  expect(f.f5.request).toHaveBeenCalledWith("/scanner-packages/package-id", "GET");
+  f.f5.request.mockResolvedValue({ package: { id: "package-id", name: "Recommended Pack", scannerIds: ["other"] } });
+  expect(await f.service.resourceStatus(actor, "control", f.remote)).toMatchObject({ status: "changed" });
+});
 it("checks Profile bindings and NeMo released version without overwriting the approved state", async () => {
   const f = fixture("F5"), entity = f.doc.state.entities[0]!; entity.kind = "Profile";
   const ref = { id: "scanner", version: "v1", enabled: true, blocking: true, direction: "request", mode: "block" } as const;
