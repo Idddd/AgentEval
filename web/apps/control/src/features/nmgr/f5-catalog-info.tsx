@@ -1,5 +1,5 @@
 import type { Entity, State } from "./model";
-import { catalogType, catalogTypeLabel } from "./model";
+import { catalogType } from "./model";
 import type { NmgrBinding } from "../../../marketplace-server/nmgr";
 
 const setting = (value: boolean | undefined) => value === undefined ? "—" : value ? "Yes" : "No";
@@ -9,7 +9,7 @@ function UsedByProfiles({ item, state, onOpen }: { item: Entity; state: State; o
     profile.provider === "F5" && profile.kind === "Profile" && profile.sourceInstanceId === item.sourceInstanceId &&
     profile.imported?.f5?.packageBindings.some(ref => ref.id === item.imported?.remoteId));
   if (!projects.length) return null;
-  return <section><h3>Used by F5 Profiles</h3><ul className="nm-live-refs">{projects.map(profile =>
+  return <section><h3>Used by Profiles</h3><ul className="nm-live-refs">{projects.map(profile =>
     <li key={profile.id}><button className="nm-link" onClick={() => onOpen(profile)}>{profile.name}</button><small>{profile.id}</small></li>)}</ul></section>;
 }
 
@@ -39,8 +39,8 @@ export function F5CatalogDetails({ item, state, bindings, onOpen }: { item: Enti
   if (!info) return null;
   if (catalogType(item) === "f5-guardrail-package") return <F5PackageDetails item={item} state={state} onOpen={onOpen} />;
   if (item.kind === "Guardrail") return <section className="nm-info">
-    <h3>F5 Custom Guardrail · Scanner versions</h3>
-    <p className="nm-muted">{catalogTypeLabel(item)}{info.configType ? ` · ${info.configType}` : ""}{info.direction ? ` · ${info.direction}` : ""}</p>
+    <h3>F5 Scanner versions</h3>
+    <p className="nm-muted">{info.configType ?? ""}{info.configType && info.direction ? " · " : ""}{info.direction ?? ""}</p>
     <div className="overflow-x-auto"><table className="nm-table" aria-label="F5 Scanner versions">
       <thead><tr><th>Version</th><th>Version ID</th><th>Status</th><th>Created</th></tr></thead>
       <tbody>{info.versions.map(version => <tr key={version.id}>
@@ -52,7 +52,7 @@ export function F5CatalogDetails({ item, state, bindings, onOpen }: { item: Enti
   </section>;
   return <section className="nm-info">
     <h3>F5 Scanner bindings</h3>
-    <p className="nm-muted">F5 Profile · Project deployment status: {info.deploymentStatus ?? "—"}</p>
+    <p className="nm-muted">Project deployment status: {info.deploymentStatus ?? "—"}</p>
     <div className="overflow-x-auto"><table className="nm-table" aria-label="F5 Scanner bindings">
       <thead><tr><th>Scanner</th><th>Bound version</th><th>Direction</th><th>Enabled</th><th>Blocking</th><th>Mode</th><th>Force</th></tr></thead>
       <tbody>{info.scannerBindings.map((ref, index) => {

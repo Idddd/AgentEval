@@ -363,9 +363,10 @@ export function IndependentEvaluation({ guardrail, version, demo = false, roleHe
           {setup.endpoints === undefined && <div><span>Endpoint</span><strong>{setup.endpoint ?? "—"}</strong></div>}
         </div>
         {uploadSelected && <div className="nm-ie-upload">
-          <div className="nm-ie-controls">
-            <label>Upload JSON dataset
-              <input type="file" accept=".json,application/json" aria-label="Upload JSON" disabled={submitting || !!pending}
+          <div className="nm-ie-upload-actions">
+            <label className="nm-ie-file-button">
+              <span>Choose file</span>
+              <input className="nm-ie-file-input" type="file" accept=".json,application/json" aria-label="Upload JSON" disabled={submitting || !!pending}
                 onChange={event => {
                   const file = event.target.files?.[0];
                   if (file) void loadCaseFile(file);
@@ -375,10 +376,17 @@ export function IndependentEvaluation({ guardrail, version, demo = false, roleHe
             <span className="nm-ie-upload-name">{customName || "No file selected"}</span>
             <Button type="button" variant="outline" size="sm" disabled={submitting || !!pending} onClick={addCaseRow}>Add case</Button>
           </div>
-          <p className="nm-ie-hint">JSON: non-empty array with input and expected (allow/block){effectiveDirection === "both" ? " and phase (input/output)" : ""}. Max 1 MB and 500 cases.</p>
+          <p className="nm-ie-hint">Upload a JSON array of cases with input and expected (allow/block){effectiveDirection === "both" ? " and phase (input/output)" : ""}. Max 1 MB and 500 cases.</p>
           {datasetError && <p className="nm-ie-error" role="alert">{datasetError}</p>}
           {caseRows.length > 0 && <div className="nm-ie-table-wrap">
-            <table aria-label="Uploaded dataset cases">
+            <table aria-label="Uploaded dataset cases" className="nm-ie-upload-table">
+              <colgroup>
+                <col className="nm-ie-col-index" />
+                <col />
+                <col className="nm-ie-col-expected" />
+                {effectiveDirection === "both" && <col className="nm-ie-col-direction" />}
+                <col className="nm-ie-col-action" />
+              </colgroup>
               <thead><tr><th>#</th><th>Input</th><th>Expected</th>{effectiveDirection === "both" && <th>Direction</th>}<th> </th></tr></thead>
               <tbody>{caseRows.map((row, index) => <tr key={index}>
                 <td>{index + 1}</td>

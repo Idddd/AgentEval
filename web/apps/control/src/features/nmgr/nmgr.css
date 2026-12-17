@@ -1925,11 +1925,6 @@ html:has(#nmgr-content) {
 .nm-live-list td:first-child { min-width: 220px; max-width: 300px; white-space: normal; overflow-wrap: anywhere; }
 .nm-live-record-name { text-align: left; font-weight: 600; line-height: 1.6; }
 .nm-live-record-name:hover { color: var(--primary); text-decoration: underline; }
-.nm-catalog-meta { display: block; line-height: 1.8; }
-.nm-catalog-badge { display: inline-block; padding: 1px 6px; border: 1px solid currentColor; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 1.4; }
-.nm-catalog-badge.f5 { color: #8f3f18; }
-.nm-catalog-badge.nemo { color: #4b3d92; }
-.nm-catalog-badge.type { color: #175a67; }
 .nm-live-backend-status { max-width: 260px; white-space: normal; overflow-wrap: anywhere; font-size: 12px; line-height: 1.6; }
 .nm-live-backend-status > div + div { margin-top: 8px; }
 .nm-live-backend-status p { margin: 0; }
