@@ -1,3 +1,4 @@
+import { locationLabel } from "./locations";
 import { useEffect, useState, type ReactNode } from "react";
 import { ArrowLeft, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -50,7 +51,7 @@ function detailMessage(item: Entity, runPassed: boolean) {
 function FactList({ item }: { item: Entity }) {
   return <dl className="nm-info-facts">
     {[
-      ["Control Unit", item.unit], ["Location", item.location], ["Custodian", item.custodian],
+      ["Control Unit", item.unit], ["Location", locationLabel(item.location)], ["Custodian", item.custodian],
       ["Published revision", item.deployed === null ? "Not published" : `v${item.deployed}`],
       ["BSU", item.attributes.bu || "—"], ["Agent type", item.attributes.agent || "—"], ["Data type", item.attributes.data || "—"],
     ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
@@ -70,8 +71,8 @@ function RequestEvaluationSheet({ item, state, busy, onClose, onConfirm }: {
     footer={<><Button variant="outline" disabled={busy} onClick={onClose}>Cancel</Button><Button disabled={busy} onClick={() => void submit()}>{busy ? "Sending…" : "Send to Tech"}</Button></>}>
     <div className="nm-pf-sheet-summary">
       <strong>{item.name}</strong>
-      <p>Target 1.0 · Base {item.deployed === null ? "None" : `v${item.deployed}`}</p>
-      <p>Control Unit: {item.unit} · Location: {item.location} · Approver: {item.approver}</p>
+      <p>Target v{item.version}.0{item.deployed != null && ` · Base v${item.deployed}.0`}</p>
+      <p>Control Unit: {item.unit} · Location: {locationLabel(item.location)} · Approver: {item.approver}</p>
     </div>
     <p className="nm-pf-sheet-label">{item.refs.length} Guardrail{item.refs.length === 1 ? "" : "s"} included</p>
     <ul className="nm-pf-sheet-list">{item.refs.map(ref => <li key={ref}>{state.entities.find(entity => entity.id === ref)?.name ?? ref}</li>)}</ul>
@@ -98,28 +99,13 @@ function ConfirmSignoffSheet({ item, busy, onClose, onConfirm }: { item: Entity;
   </ProfileSheet>;
 }
 
-function ConfirmCancelSheet({ item, busy, onClose, onConfirm }: { item: Entity; busy: boolean; onClose: () => void; onConfirm: () => Promise<boolean> }) {
-  const [localError, setLocalError] = useState("");
-  const submit = async () => {
-    setLocalError("");
-    const saved = await onConfirm();
-    if (saved) onClose();
-  };
-  return <ProfileSheet title="Cancel Profile" description="This ends the Profile lifecycle and hides it from the default list." onClose={onClose}
-    footer={<><Button variant="outline" disabled={busy} onClick={onClose}>Keep Profile</Button><Button variant="destructive" disabled={busy} onClick={() => void submit()}>{busy ? "Canceling…" : "Confirm cancel"}</Button></>}>
-    <div className="nm-pf-sheet-summary"><strong>{item.name}</strong><p>Revision {item.version} · {item.refs.length} Guardrail{item.refs.length === 1 ? "" : "s"} Set</p></div>
-    <p>History and audit are retained. No backend resource is deleted.</p>
-    {localError && <p role="alert" className="nm-callout nm-connection-error">{localError}</p>}
-  </ProfileSheet>;
-}
-
-export function ProfileDetail({ item, state, role, busy, job, onBack, onEdit, onRevise, onCancelProfile, onRequestEvaluation, onRequestSignoff, onOpenGuardrail }: {
+export function ProfileDetail({ item, state, role, busy, job, onBack, onEdit, onRevise, archiveAction, onRequestEvaluation, onRequestSignoff, onOpenGuardrail }: {
   item: Entity; state: State; role: Role; busy: boolean; job?: NmgrJob | undefined;
-  onBack: () => void; onEdit: () => void; onRevise?: (() => void) | undefined; onCancelProfile?: (() => Promise<boolean>) | undefined;
+  onBack: () => void; onEdit: () => void; onRevise?: (() => void) | undefined; archiveAction?: ReactNode;
   onRequestEvaluation: () => Promise<boolean>; onRequestSignoff: () => Promise<boolean>;
   onOpenGuardrail: (id: string) => void;
 }) {
-  const [sheet, setSheet] = useState<"evaluation" | "signoff" | "cancel" | null>(null);
+  const [sheet, setSheet] = useState<"evaluation" | "signoff" | null>(null);
   const [reviewing, setReviewing] = useState(false);
   const run = currentProfileRun(item);
   const currentPass = currentProfileEvaluationPassed(item);
@@ -132,7 +118,6 @@ export function ProfileDetail({ item, state, role, busy, job, onBack, onEdit, on
   const pendingEvaluation = job?.purpose === "profile-evaluation" && (job.status === "pending" || job.status === "uncertain" || job.inflight);
   const canReview = role === "User" && ["TEST PASSED", "TEST FAILED"].includes(item.status) && !!run?.report;
   const draft = item.status === "DRAFT";
-  const cancellable = !!onCancelProfile && role === "User" && !item.imported && !evaluationOperationBlocked && !(job?.purpose === "draft-sync" && job.status !== "done") && ["DRAFT", "TEST READY", "TEST FAILED", "TEST PASSED", "SIGNOFF REQUESTED"].includes(item.status);
   const message = detailMessage(item, currentPass);
   const messageTone = item.status === "TEST FAILED" ? "nm-pf-failure-callout" : ["TEST READY", "TEST PASSED"].includes(item.status) ? "nm-pf-success-callout" : "";
 
@@ -153,7 +138,7 @@ export function ProfileDetail({ item, state, role, busy, job, onBack, onEdit, on
           {editable && <Button variant="outline" disabled={busy} onClick={onEdit}>Edit Profile</Button>}
           {role === "User" && item.status === "DEPLOYED" && onRevise && <Button disabled={busy} onClick={onRevise}>Create revision</Button>}
           {draft && role === "User" && !item.imported && <Button disabled={busy || !item.refs.length} onClick={() => setSheet("evaluation")}>Request Evaluation</Button>}
-          {cancellable && <Button variant="outline" disabled={busy} onClick={() => setSheet("cancel")}>Cancel Profile</Button>}
+          {archiveAction}
         </div>
       </div>
       <ActiveVersion item={item} />
@@ -172,7 +157,7 @@ export function ProfileDetail({ item, state, role, busy, job, onBack, onEdit, on
       <div className="nm-info">
         <section><h3>Use Case</h3><p className="nm-info-description">{item.description}</p></section>
         <section><h3>Ownership &amp; scope</h3><FactList item={item} /></section>
-        <section><h3>Guardrails ({item.refs.length})</h3>
+        <section><h3>Guardrails in this Profile ({item.refs.length})</h3>
           <ul className="nm-live-refs nm-pf-guardrail-list">{item.refs.map(ref => <li key={ref}>
             <button type="button" className="nm-link" onClick={() => onOpenGuardrail(ref)}>{state.entities.find(entity => entity.id === ref)?.name ?? ref}</button>
             <small>{ref}</small>
@@ -182,6 +167,5 @@ export function ProfileDetail({ item, state, role, busy, job, onBack, onEdit, on
     </section>
     {sheet === "evaluation" && <RequestEvaluationSheet item={item} state={state} busy={busy} onClose={() => setSheet(null)} onConfirm={onRequestEvaluation} />}
     {sheet === "signoff" && <ConfirmSignoffSheet item={item} busy={busy} onClose={() => setSheet(null)} onConfirm={onRequestSignoff} />}
-    {sheet === "cancel" && onCancelProfile && <ConfirmCancelSheet item={item} busy={busy} onClose={() => setSheet(null)} onConfirm={onCancelProfile} />}
   </div>;
 }

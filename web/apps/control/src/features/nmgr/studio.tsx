@@ -2,6 +2,7 @@ import { statusLabel } from "./status-label";
 import { Check, Clock3, X } from "lucide-react";
 import {
   controlUnits,
+  sourceLabel,
   hasTechnicalPass,
   type Entity,
   type Role,
@@ -93,6 +94,7 @@ export const filterFields = [
   },
 ];
 export function filterValue(item: Entity, key: string): string {
+  if (key === "provider") return sourceLabel(item);
   if (key === "bu" || key === "agent") return item.attributes[key];
   if (key === "data")
     return (

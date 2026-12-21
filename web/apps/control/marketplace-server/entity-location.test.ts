@@ -26,4 +26,8 @@ describe("normalizeLocation", () => {
   it("trims surrounding whitespace on a real scope", () => {
     expect(normalizeLocation("  SG  ")).toBe("SG");
   });
+
+  it.each(["all", "sg", "hk", "id", "in", "tw", "vn"])("accepts the displayed code %s", input => {
+    expect(normalizeLocation(input)).toBe(input.toUpperCase());
+  });
 });

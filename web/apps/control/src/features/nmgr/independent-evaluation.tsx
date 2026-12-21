@@ -13,8 +13,18 @@ const endpointKey = (provider: string, id: string) => JSON.stringify([provider, 
 type Dataset = { id: string; name: string; version: number; uploaded?: boolean; cases?: number };
 type Setup = { supportsEndpointSelection?: boolean; endpoints?: Endpoint[]; endpointError?: string; revision: string; target: string; endpoint: string | null; demo: boolean; datasets: Dataset[] };
 type Report = {
+  acceptance?: { recorded: boolean; reason?: string };
   status: Status; total: number; offset: number; nextOffset?: number | null; matched: number; mismatches: number; errors: number;
   rows: { id: string; status: "PASS" | "FAIL" | "ERROR"; httpStatus?: number; labels: { expected?: string; observed?: string }[] }[];
+};
+const rejectionMessages: Record<string, string> = {
+  configuration_changed: "The configuration changed. Run a new evaluation for the current revision.",
+  inconsistent_report: "The report is incomplete or inconsistent. Check the case results before retrying.",
+  pending: "A Guardrail operation is in progress. Refresh the result after it finishes.",
+  superseded: "A newer evaluation has already been recorded. Open the latest run.",
+  role: "Only Tech can apply evaluation results.",
+  status: "The Guardrail is no longer in a testable state.",
+  run_conflict: "This run ID is already associated with different evidence.",
 };
 type Pending = { key: string; revision: string; target?: string; endpoint?: { provider: string; guardrail_id: string };
   dataset?: { id: string; name: string; version: number; uploaded?: boolean } };
@@ -87,7 +97,8 @@ export function IndependentEvaluation({ guardrail, version, demo = false, roleHe
   const [runId, selectRun] = useState("");
   const [run, setRun] = useState<Run | null>(null);
   const [report, setReport] = useState<Report | null>(null);
-  const [offset, setOffset] = useState(0);
+  const [pages, setPages] = useState([0]);
+  const offset = pages[pages.length - 1]!;
   const [refreshSetup, reloadSetup] = useState(0);
   const [refreshRun, reloadRun] = useState(0);
   const [loadError, setLoadError] = useState("");
@@ -193,7 +204,7 @@ export function IndependentEvaluation({ guardrail, version, demo = false, roleHe
   const selectedRun = run?.id === runId ? run : null;
   function chooseRun(next: string) {
     if (next === runId) return;
-    setReport(null); setOffset(0); setTrackError(""); selectRun(next);
+    setReport(null); setReportLoading(false); setPages([0]); setTrackError(""); selectRun(next);
   }
   const selectedEndpoint = setup?.endpoints?.find(option => endpointChoice ? endpointKey(option.provider, option.id) === endpointChoice : option.isDefault);
   const uploadSelected = !!setup && (datasetChoice === uploadChoice || (!datasetChoice && setup.datasets.length === 0));
@@ -324,7 +335,15 @@ export function IndependentEvaluation({ guardrail, version, demo = false, roleHe
   const running = selectedRun?.status === "RUNNING";
   const progress = selectedRun ? Math.min(selectedRun.completed, selectedRun.total) : 0;
   const phase = selectedRun?.phase?.toUpperCase();
+  const rejected = report?.acceptance?.recorded === false;
+  const nextPage = report && report.offset === offset && report.nextOffset != null &&
+    report.nextOffset === offset + report.rows.length && report.nextOffset > offset && report.nextOffset < report.total
+    ? report.nextOffset : null;
+  const reason = report?.acceptance?.reason ?? "";
+  const successful = selectedRun?.status === "COMPLETED" && report?.status === "COMPLETED" &&
+    report.total > 0 && report.matched === report.total && !report.errors && !report.mismatches && !rejected && !trackError;
   const status = !selectedRun ? "Checking run" : running ? demo && phase === "QUEUED" ? "Queued" : phase === "FINALIZING" || phase === "SCORING" ? "Finalizing" : "Running"
+    : rejected ? "Report not applied"
     : selectedRun.status === "COMPLETED" ? report && report.errors > 0 ? "Completed with errors" : report && report.mismatches > 0 ? "Completed with mismatches" : "Completed" : selectedRun.status === "FAILED" ? "Run failed" : "Cancelled";
   const formatLabels = (row: Report["rows"][number], field: "expected" | "observed") =>
     row.labels.map(label => label[field] ?? "—").join(" / ") || "—";
@@ -438,7 +457,7 @@ export function IndependentEvaluation({ guardrail, version, demo = false, roleHe
       {selectedRun?.target && <p>Demo evaluation · {selectedRun.targetName && selectedRun.targetName !== selectedRun.target ? selectedRun.targetName : configurations?.find(config => config.id === selectedRun.target)?.name ?? selectedRun.target} · v{selectedRun.targetVersion}</p>}
       <div className="nm-ie-run">
         <div role="status" aria-live="polite"><strong>
-          {running || !selectedRun ? <LoaderCircle className="nm-ie-spin" size={18} aria-hidden /> : selectedRun.status === "COMPLETED" && !report?.errors && !report?.mismatches ? <CircleCheck size={18} aria-hidden /> : <CircleAlert size={18} aria-hidden />}
+          {running || !selectedRun || reportLoading ? <LoaderCircle className="nm-ie-spin" size={18} aria-hidden /> : successful ? <CircleCheck size={18} aria-hidden /> : <CircleAlert size={18} aria-hidden />}
           {status}</strong>
           {selectedRun && <span>{progress}/{selectedRun.total} cases processed</span>}
         </div>
@@ -449,7 +468,13 @@ export function IndependentEvaluation({ guardrail, version, demo = false, roleHe
       {reportLoading && <p role="status">Preparing the report…</p>}
       {trackError && <div className="nm-ie-error" role={pollPaused ? "alert" : "status"}>{trackError} {pollPaused && <Button variant="outline" size="sm" onClick={() => reloadRun(i => i + 1)}><RotateCw size={14} aria-hidden /> Refresh result</Button>}</div>}
       {report && <>
+        {rejected && <div role="alert" className="nm-ie-error">
+          {rejectionMessages[reason] ?? "This report did not update the Guardrail. Check its current revision and status."}
+          {!trackError && (reason === "pending" || reason === "inconsistent_report") &&
+            <Button variant="outline" size="sm" disabled={reportLoading} onClick={() => reloadRun(i => i + 1)}>Refresh result</Button>}
+        </div>}
         <div className="nm-ie-totals">
+          <div className="nm-ie-rate"><strong>{report.total ? Math.round(100 * report.matched / report.total) + "%" : "—"}</strong><span>Match rate</span></div>
           <div className="nm-ie-pass"><strong>{report.matched}</strong><span>Matched</span></div>
           <div className={report.mismatches ? "nm-ie-fail" : ""}><strong>{report.mismatches}</strong><span>Mismatched</span></div>
           <div className={report.errors ? "nm-ie-fail" : ""}><strong>{report.errors}</strong><span>Errors</span></div>
@@ -461,10 +486,10 @@ export function IndependentEvaluation({ guardrail, version, demo = false, roleHe
             <td>{formatLabels(row, "expected")}</td><td>{formatLabels(row, "observed")}</td>
           </tr>)}</tbody></table>
         </div>
-        {report.total > 25 && <div className="nm-ie-controls">
-          <small>{report.offset + 1}–{report.offset + report.rows.length} of {report.total}</small>
-          <Button variant="outline" size="sm" disabled={reportLoading || !report.offset} onClick={() => { setReportLoading(true); setOffset(Math.max(0, report.offset - 25)); }}>Previous</Button>
-          <Button variant="outline" size="sm" disabled={reportLoading || report.nextOffset == null} onClick={() => { if (report.nextOffset != null) { setReportLoading(true); setOffset(report.nextOffset); } }}>Next</Button>
+        {(pages.length > 1 || report.nextOffset != null) && <div className="nm-ie-controls">
+          <small>{report.rows.length ? report.offset + 1 : report.offset}–{report.offset + report.rows.length} of {report.total}</small>
+          <Button variant="outline" size="sm" disabled={reportLoading || pages.length < 2} onClick={() => { setReportLoading(true); setPages(list => list.slice(0, -1)); }}>Previous</Button>
+          <Button variant="outline" size="sm" disabled={reportLoading || nextPage === null} onClick={() => { if (nextPage !== null) { setReportLoading(true); setPages(list => [...list, nextPage]); } }}>Next</Button>
         </div>}
       </>}
     </div>}

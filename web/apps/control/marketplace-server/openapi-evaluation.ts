@@ -93,6 +93,7 @@ export const independentEvaluationSchemas = {
   IndependentEvaluationReport: withFieldDocs(obj({
     source,
     report: obj({
+      acceptance: obj({ recorded: { type: "boolean" }, reason: text }, ["recorded"]),
       status, total: count, offset: count, nextOffset: { type: ["integer", "null"], minimum: 0 },
       matched: count, mismatches: count, errors: count,
       rows: list(obj({
@@ -102,6 +103,9 @@ export const independentEvaluationSchemas = {
     }, ["status", "total", "offset", "matched", "mismatches", "errors", "rows"]),
   }, ["report"]), fields(`${panel} Report summary and Evaluation case results table.`, {
     report: "Paged, redacted report for the selected independent evaluation run.",
+    "report.acceptance": "Marketplace evidence decision for a completed live report. Absent for simulations.",
+    "report.acceptance.recorded": "True when the workflow accepted the evidence, including failed test results. Check the Guardrail status for sign-off.",
+    "report.acceptance.reason": "Reason for non-acceptance, including configuration_changed, pending, inconsistent_report, superseded, run_conflict, role, missing or status.",
     "report.status": "Report state. RUNNING means results are still being prepared.",
     "report.total": "Total case rows in the report.",
     "report.offset": "Zero-based offset for the displayed page.",
@@ -155,7 +159,7 @@ export function independentEvaluationOpenApi(commonParameters: object[], errors:
     ["default", response("Structured evaluation or dependency failure.", errorSchema)],
   ]);
   const base = { tags: ["Evaluations"], security: [{}, { bearerAuth: [] }] };
-  const access = " This V3 endpoint is same-origin. Strict V3 requires the Tech role and a user Bearer token. Shared V3 role selection follows deployment settings. A completed Evaluate report is recorded as the current Guardrail revision's acceptance evidence.";
+  const access = " This V3 endpoint is same-origin. Strict V3 requires the Tech role and a user Bearer token. Shared V3 role selection follows deployment settings. Reading a completed live report may record evidence for the matching Guardrail revision. Check report.acceptance and refresh the workflow before sign-off.";
   return {
     get: {
       ...base, operationId: "getIndependentEvaluation",
@@ -167,7 +171,7 @@ export function independentEvaluationOpenApi(commonParameters: object[], errors:
         parameter("includeEndpoints", { type: "string", const: "true" }, "Include enabled endpoint options in the selected Guardrail configuration setup. Requires target.", "Default Guardrail endpoint dropdown."),
         parameter("run", id, "Run ID from Recent runs or the submission response.", "Select which run to track or open."),
         parameter("report", { type: "string", const: "true" }, "Include with run to read the report page.", "Switch from progress to case results."),
-        parameter("offset", { ...count, maximum: 1_000_000, default: 0 }, "Zero-based report offset. Nonzero offsets require report=true.", "Use report.nextOffset for Next and subtract 25 for Previous."),
+        parameter("offset", { ...count, maximum: 1_000_000, default: 0 }, "Zero-based report offset. Nonzero offsets require report=true.", "Use report.nextOffset for Next and retain visited offsets for Previous."),
       ],
       responses: { "200": response("Setup, run, or report according to the query.", { oneOf: ["IndependentEvaluationCatalog", "IndependentEvaluationSetup", "IndependentEvaluationRun", "IndependentEvaluationReport"].map(ref) }), ...failures },
     },

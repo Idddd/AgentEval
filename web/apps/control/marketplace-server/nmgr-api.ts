@@ -7,7 +7,7 @@ import { StoreError } from "./marketplace-db";
 import { databaseCacheKey, databaseConfig } from "./storage/config";
 import { DeploymentError, diagnosticResponse, reportFailure, upstreamFailure, type Component } from "./diagnostics";
 import { openDatabase } from "./storage/database";
-import { NmgrService, type NmgrActor, type NmgrRemote } from "./nmgr";
+import { blocksEvaluation, NmgrService, type NmgrActor, type NmgrRemote } from "./nmgr";
 import { createF5Client, f5Configuration } from "./f5-client";
 import { resumeEvaluations } from "./nmgr-evaluation-worker";
 import { dashboardTelemetry } from "./nmgr-dashboard";
@@ -196,11 +196,14 @@ async function nmgrWorkspaceApi(request: Request, env: NodeJS.ProcessEnv, fetche
         const job = item ? snapshot.jobs[item.id] : undefined;
         if (!item || item.sourcePending || !item.provider || !["TEST READY", "TEST PASSED", "TEST FAILED", "DEPLOYED"].includes(item.status))
           throw new EvaluationError(404, "evaluation_guardrail_missing", "The implemented guardrail revision was not found.");
-        if (write && !input.target && job && (job.status === "pending" || job.status === "uncertain" || job.inflight || job.purpose === "draft-sync" && job.status !== "done"))
+        // Explicit targets run independently of draft sync. Applying their evidence is guarded under the workspace lock.
+        if (write && !input.target && blocksEvaluation(job))
           throw new EvaluationError(409, "evaluation_guardrail_pending", "Wait for the Guardrail revision to finish synchronizing before starting an evaluation.");
         return {
           provider: item.provider, workspace: config.workspace, database,
           configurationRevision: item.configurationRevision ?? 0,
+          hasEvidence: item.runs.some(run => run.id === input.run && run.evidence?.source === "Evaluate" &&
+            run.version === item.version && run.configurationRevision === (item.configurationRevision ?? 0)),
           record: (value: EvaluationAcceptance) => service.recordExternalEvaluation(actor, value),
         };
       }, fetcher);

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { NmgrPersistence } from "./nmgr";
-import { EvaluationRunHistory } from "./evaluation-run-history";
+import { EvaluationRunHistory, publicRun, RunConflictError } from "./evaluation-run-history";
 import { simulatedExecution } from "./evaluation-simulation";
 import { EvaluationDatasetRegistry, mergeEvaluationDatasets, type EvaluationDataset } from "./evaluation-datasets";
 import { evaluationApiBase } from "./evaluation-connection";
@@ -51,6 +51,8 @@ const historySchema = z.object({ items: z.array(z.object({
 const bindingsSchema = z.record(z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}@[1-9]\d{0,5}$/), id);
 
 type Env = NodeJS.ProcessEnv;
+type ReportPage = z.infer<typeof reportSchema>;
+type Recording = { recorded: boolean; reason?: string };
 const query = z.object({
   guardrail: id, version, target: id.optional(), run: id.optional(), report: z.literal("true").optional(),
   offset: z.coerce.number().int().min(0).max(1_000_000).default(0), revision: revision.optional(),
@@ -78,7 +80,8 @@ export type EvaluationScope = {
   workspace: string;
   database?: NmgrPersistence;
   configurationRevision?: number;
-  record?: (value: EvaluationAcceptance) => Promise<unknown> | unknown;
+  hasEvidence?: boolean;
+  record?: (value: EvaluationAcceptance) => Promise<Recording>;
 };
 
 const uploadedCaseSchema = z.object({
@@ -99,6 +102,7 @@ export class EvaluationError extends Error {
 const fail = (status: number, code: string, message: string): never => { throw new EvaluationError(status, code, message); };
 const json = (value: unknown, status = 200) => Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
 function failResponse(error: unknown) {
+  if (error instanceof RunConflictError) return json({ error: { code: "evaluation_changed", message: error.message } }, 409);
   if (error instanceof EvaluationError) return json({ error: { code: error.code, message: error.message } }, error.status);
   return json({ error: { code: "evaluation_response_invalid", message: "The evaluation service returned an incompatible response. Check the API version and service logs." } }, 502);
 }
@@ -300,6 +304,43 @@ function mockRunDocument(scopeKey: string, runId: string) {
   return "mock-run:" + createHash("sha256").update(scopeKey + "/" + runId).digest("hex");
 }
 
+// A displayed page is not necessarily the first page. Only a contiguous,
+// internally consistent report can become workflow evidence.
+async function collectEvidence(
+  visible: ReportPage, visibleOffset: number, readPage: (offset: number) => Promise<ReportPage>,
+): Promise<EvaluationAcceptance["results"] | null> {
+  const { total, matched, mismatches, errors, evaluation_id } = visible;
+  if (!total || matched + mismatches + errors !== total) return null;
+  const results: EvaluationAcceptance["results"] = [];
+  const ids = new Set<string>();
+  let failed = 0, errored = 0;
+  for (let i = 0; i < 101; i++) {
+    const offset = results.length;
+    const page = offset === visibleOffset ? visible : await readPage(offset);
+    if (page.evaluation_id !== evaluation_id || page.status !== "COMPLETED" ||
+        page.total !== total || page.matched !== matched || page.mismatches !== mismatches ||
+        page.errors !== errors || !page.results.length || offset + page.results.length > total) return null;
+    for (const row of page.results) {
+      const caseId = (row.caseid || row.sample_id || row.id)!.slice(0, 160);
+      if (!caseId.trim() || ids.has(caseId)) return null;
+      ids.add(caseId);
+      if (row.status === "FAIL") failed++;
+      if (row.status === "ERROR") errored++;
+      const observed = (row.guardrail_result?.classifications ?? [])
+        .map(label => label.predicted).filter((label): label is string => !!label).join(" / ").slice(0, 500);
+      results.push({
+        caseId, passed: row.status === "PASS",
+        ...(observed ? { actualDecision: observed } : {}),
+        ...(row.status === "ERROR" ? { reason: "Evaluate reported an error for this case." } : {}),
+      });
+    }
+    if (page.nextOffset == null)
+      return results.length === total && failed === mismatches && errored === errors ? results : null;
+    if (page.nextOffset !== results.length || page.nextOffset >= total) return null;
+  }
+  return null;
+}
+
 export async function guardrailEvaluation(
   request: Request, env: Env, authorize: (input: Input) => Promise<EvaluationScope> | EvaluationScope, fetcher: typeof fetch = fetch,
 ) {
@@ -343,12 +384,17 @@ export async function guardrailEvaluation(
       const run = await get(`/runs/${encodeURIComponent(input.run)}`, runSchema);
       if (run.id !== input.run) throw new Error("Unexpected run ID");
       const result = viewRun(run, savedRun?.targetVersion ?? input.version);
+      if (savedRun && (run.config_revision && run.config_revision !== savedRun.configRevision ||
+          savedRun.experimentId && savedRun.experimentId !== run.experiment_id ||
+          savedRun.endpoint && (run.guardrail_instance_id !== savedRun.endpoint.id ||
+            !run.guardrail_provider || normalizedProvider(run.guardrail_provider) !== savedRun.endpoint.provider) ||
+          savedRun.status !== "RUNNING" && savedRun.status !== run.status))
+        return fail(409, "evaluation_changed", "The upstream run no longer matches the saved evaluation. Refresh the run history.");
       let trackedRun = savedRun;
-      if (trackedRun && records && trackedRun.status !== result.status) {
-        trackedRun = { ...trackedRun, status: result.status };
-        await records.remember(trackedRun);
+      if (trackedRun && records && (trackedRun.status !== result.status || !trackedRun.experimentId)) {
+        trackedRun = await records.remember({ ...trackedRun, status: result.status, experimentId: run.experiment_id });
       }
-      if (!input.report) return json({ run: { ...trackedRun, ...result } });
+      if (!input.report) return json({ run: { ...result, ...(trackedRun && publicRun(trackedRun)) } });
       let report;
       try { report = await get(`/reports/${encodeURIComponent(run.experiment_id)}?offset=${input.offset}&limit=25`, reportSchema); }
       catch (error) {
@@ -357,39 +403,31 @@ export async function guardrailEvaluation(
         throw error;
       }
       if (report.evaluation_id !== run.experiment_id) throw new Error("Unexpected report ID");
-      if (trackedRun && records && scope.record && trackedRun.configurationRevision !== undefined && !trackedRun.evidenceRecorded && report.status === "COMPLETED") {
-        let results = report.results;
-        let nextOffset = report.nextOffset ?? null;
-        for (let pages = 0; nextOffset != null && pages < 100; pages++) {
-          const page = await get(`/reports/${encodeURIComponent(run.experiment_id)}?offset=${nextOffset}&limit=25`, reportSchema);
-          if (page.evaluation_id !== run.experiment_id) throw new Error("Unexpected report ID");
-          results = results.concat(page.results);
-          if (page.nextOffset == null || page.nextOffset <= nextOffset) break;
-          nextOffset = page.nextOffset;
+      let acceptance: Recording | undefined;
+      if (trackedRun && records && scope.record && report.status === "COMPLETED") {
+        // Workspace evidence takes precedence over the old, potentially stale, history flag.
+        if (trackedRun.configurationRevision === undefined ||
+            scope.configurationRevision !== undefined && trackedRun.configurationRevision !== scope.configurationRevision) {
+          acceptance = { recorded: false, reason: "configuration_changed" };
+        } else if (scope.hasEvidence ?? trackedRun.evidenceRecorded) {
+          acceptance = { recorded: true };
+        } else {
+          const results = run.status === "COMPLETED" && run.sample_count === report.total
+            ? await collectEvidence(report, input.offset, offset =>
+                get(`/reports/${encodeURIComponent(run.experiment_id)}?offset=${offset}&limit=25`, reportSchema))
+            : null;
+          acceptance = results ? await scope.record({
+            guardrail: input.guardrail, version: input.version,
+            configurationRevision: trackedRun.configurationRevision,
+            runId: trackedRun.id, dataset: trackedRun.dataset?.name ?? trackedRun.targetName ?? target,
+            passed: results.every(row => row.passed), status: report.status, cases: report.total, results,
+            startedAt: trackedRun.createdAt, endedAt: new Date().toISOString(),
+          }) : { recorded: false, reason: "inconsistent_report" };
+          if (acceptance.recorded) await records.remember({ ...trackedRun, evidenceRecorded: true });
         }
-        const passed = report.total > 0 && report.mismatches === 0 && report.errors === 0;
-        const evidenceResults = results.map(row => {
-          const caseId = (row.caseid || row.sample_id || row.id)!.slice(0, 160);
-          const observed = (row.guardrail_result?.classifications ?? [])
-            .map(label => label.predicted).filter((label): label is string => !!label).join(" / ").slice(0, 500);
-          return {
-            caseId,
-            passed: row.status === "PASS",
-            ...(observed ? { actualDecision: observed } : {}),
-            ...(row.status === "ERROR" ? { reason: "Evaluate reported an error for this case." } : {}),
-          };
-        });
-        await scope.record({
-          guardrail: input.guardrail, version: input.version,
-          configurationRevision: trackedRun.configurationRevision,
-          runId: trackedRun.id,
-          dataset: trackedRun.dataset?.name ?? trackedRun.targetName ?? target,
-          passed, status: report.status, cases: report.total, results: evidenceResults,
-          startedAt: trackedRun.createdAt, endedAt: new Date().toISOString(),
-        });
-        await records.remember({ ...trackedRun, evidenceRecorded: true });
       }
       return json({ report: {
+        ...(acceptance && { acceptance }),
         status: report.status, total: report.total, offset: input.offset, nextOffset: report.nextOffset,
         matched: report.matched, mismatches: report.mismatches, errors: report.errors,
         rows: report.results.map(row => ({
@@ -495,13 +533,15 @@ export async function guardrailEvaluation(
       const targetVersion = records ? run.snapshot.target.version : config.version;
       const result = viewRun(run, targetVersion);
       if (!records) return json({ run: result }, 202);
-      const entry = { id: result.id, status: result.status, createdAt: result.createdAt, target,
+      const entry = { id: result.id, status: result.status, createdAt: result.createdAt, target, experimentId: run.experiment_id,
+        ...(run.guardrail_provider && run.guardrail_instance_id &&
+          { endpoint: { provider: normalizedProvider(run.guardrail_provider), id: run.guardrail_instance_id } }),
         targetName: run.snapshot.target.name || config.name || target, targetVersion, configRevision: config.revision,
         ...(requestedDataset && { dataset: { ...requestedDataset } }),
         ...(scope.configurationRevision !== undefined && { configurationRevision: scope.configurationRevision }),
       };
-      await records.remember(entry);
-      return json({ run: { ...result, ...entry } }, 202);
+      const saved = await records.remember(entry);
+      return json({ run: { ...result, ...publicRun(saved) } }, 202);
     }
     const history = records ? null : await get(`/guardrail-reports?config_id=${encodeURIComponent(target)}&config_version=${input.version}`, historySchema);
     return json({

@@ -131,6 +131,9 @@ it("validates references, mandatory bindings, threshold and duplicate IDs", () =
     g = state.entities[0]!;
   expect(() => addEntity(state, p)).toThrow("taken");
   expect(() =>
+    addEntity(state, { ...p, id: "new-profile", refs: [g.id, g.id] }),
+  ).toThrow("only once");
+  expect(() =>
     addEntity(state, { ...p, id: "new-profile", refs: ["missing"] }),
   ).toThrow("deployed");
   for (const threshold of [NaN, -1, 101])

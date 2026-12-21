@@ -51,6 +51,44 @@ it("selects a live configuration and displays its report on the active Guardrail
   expect(calls.every(u => u.searchParams.get("guardrail") === "banking" && u.searchParams.get("version") === "2")).toBe(true);
 });
 
+it("navigates short report pages using actual offsets and stops on a repeated offset", async () => {
+  const offsets: number[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url.includes("report=true")) {
+      const offset = Number(new URL(url, "http://localhost").searchParams.get("offset"));
+      offsets.push(offset);
+      return Response.json({ report: { ...report, total: 3, mismatches: 3, offset, nextOffset: Math.min(2, offset + 1),
+        rows: [{ ...report.rows[0], id: "case-" + offset }] } });
+    }
+    const run = { ...completed, completed: 3, total: 3 };
+    if (url.includes("run=run-1")) return Response.json({ run });
+    return Response.json({ setup, history: [run] });
+  }));
+  render(<IndependentEvaluation guardrail="banking" version={1} demo />);
+  await screen.findByText("case-0");
+  for (const page of [1, 2]) {
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await screen.findByText("case-" + page);
+  }
+  expect((screen.getByRole("button", { name: "Next" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Previous" }));
+  await screen.findByText("case-1");
+  expect(offsets).toEqual([0, 1, 2, 1]);
+});
+
+it("keeps the report visible but warns when it did not update the Guardrail", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url.includes("report=true")) return Response.json({ report: { ...report, matched: 1, mismatches: 0,
+      rows: [{ id: "sample", status: "PASS", labels: [] }], acceptance: { recorded: false, reason: "configuration_changed" } } });
+    if (url.includes("run=run-1")) return Response.json({ run: completed });
+    return Response.json({ setup, history: [completed] });
+  }));
+  render(<IndependentEvaluation guardrail="banking" version={1} demo />);
+  expect(await screen.findByRole("table", { name: "Evaluation case results" })).toBeTruthy();
+  expect(screen.getByRole("alert").textContent).toContain("configuration changed");
+  expect(screen.queryByText("Completed")).toBeNull();
+});
+
 it("shows a service failure in Marketplace and can reopen a persisted report after retry", async () => {
   let healthy = false;
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {

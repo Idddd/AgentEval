@@ -40,6 +40,7 @@ export async function observeResource(e: Entity, binding: NmgrBinding | undefine
           !equal(info.packageBindings, project.config.packages ?? [], ["id", "version", "enabled"]) || info.deploymentStatus !== project.deploymentStatus) return changed();
       }
       const refs = Object.values(binding?.publishedRefs ?? {}).map(ref => ref.f5);
+      if (binding?.f5?.managedIds && project.config.scanners.filter((s: any) => s.enabled === true).length !== refs.length) return changed();
       if (refs.some(ref => !ref || project.config.scanners.filter((s: any) => s.id === ref.id).length !== 1 || !project.config.scanners.some((s: any) => ["id", "version", "enabled", "blocking", "mode"].every((key: string) => s[key] === (ref as Record<string, unknown>)[key])))) return changed();
       return result("available", "Backend resource readable");
     }

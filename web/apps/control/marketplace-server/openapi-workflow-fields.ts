@@ -42,7 +42,7 @@ const draftFields = fields(forms, {
     location: "Value of Location. ALL describes unrestricted location scope.",
     approver: "Selected Sign-Off Approver name. Defaults to the Control Unit Approver role label when omitted.",
     mandatory: "The Guardrail form's Mandatory for this location checkbox. Use false for a Profile draft.",
-    refs: "Selected Marketplace Guardrail IDs from the Profile form's Published Guardrails picker. Use an empty list for a Guardrail.",
+    refs: "Distinct Marketplace Guardrail IDs from the Profile form's Published Guardrails picker. Use an empty list for a Guardrail.",
     provider: "Omit provider from User drafts. Tech assigns the Guardrail source during implementation. Profile source follows the selected Guardrails.",
     attributes: "Business classification values carried with the draft. The bundled V3 form has no inputs for these values.",
     "attributes.bu": "Business unit classification. Preserve an existing value during edits.",
@@ -63,7 +63,7 @@ export const commandFields = {
   ...fields(forms, { draft: "Editable business fields for create, edit or the next revision." }),
   ...under("draft", draftFields),
   id: field("Marketplace ID of the Guardrail or Profile affected by the legacy command.", "Selected resource in the current detail, approval or job panel."),
-  action: field("Workflow transition: implement, request, approve, reject, deploy, cancel, or decommission.", "Button action on the selected resource; render it only where the current workflow and role allow it. Cancel and Decommission are currently API-only lifecycle endings."),
+  action: field("Workflow transition: implement, request, approve, reject, deploy, cancel, or decommission.", "The record detail exposes actions for the current role and lifecycle. Decommission also archives imports missing from the source catalog for Control Unit Approvers."),
   provider: field("NeMo or F5 implementation source. Provider selection is fixed once assigned.", `${implementation} Source selector.`),
   config: field("Executable scanner configuration supplied when saving implementation.", implementation),
   ...under("config", configFields),
@@ -278,6 +278,7 @@ export const workflowFields = {
     ...under("policyBindings", providerRef),
   },
   F5CatalogInfo: fields("Imported F5 Custom Guardrail, Guardrail Package or Profile → versions, contained guardrails, Scanner bindings and Guardrail Package references.", {
+    modifiedAt: "Source-supplied modification time for the Last modified column when available. Import check time is tracked separately.",
     currentVersionId: "Provider ID of the Current Scanner version.",
     direction: "Direction reported by F5 for the Scanner.",
     deploymentStatus: "Native Project status reported by F5. It does not verify traffic protection.",
@@ -315,6 +316,7 @@ export const workflowFields = {
   }),
   F5ScannerRef: fields("Published Profile → approved Scanner references.", {
     id: "Bound F5 Scanner ID.",
+    packageId: "Provider group of a selected default Guardrail, omitted for standalone rules.",
     version: "Pinned F5 Scanner version ID.",
     direction: "Configured scan direction.",
     enabled: "Managed binding enables the scanner.",
@@ -322,6 +324,8 @@ export const workflowFields = {
     mode: "Managed scanner reference uses block mode.",
   }),
   F5Binding: fields(backend, {
+    evaluationProjectId: "Isolated acceptance project for this revision.",
+    managedIds: "Guardrails verified on this project and managed by the Profile.",
     sourceId: "F5 connection fingerprint used to match the linked resource.",
     scannerId: "ID of the linked Scanner for a Guardrail.",
     scannerName: "F5 Scanner name recorded by the workflow.",

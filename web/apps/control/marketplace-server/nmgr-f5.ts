@@ -2,12 +2,12 @@ import { z } from "zod";
 import { isDeepStrictEqual } from "node:util";
 import { StoreError } from "./marketplace-db";
 import { DeploymentError } from "./diagnostics";
-import { scannerBody, scanEvidence, mergeProjectConfig, type F5Remote, type F5ScannerRef } from "./f5-client";
+import { scannerBody, scanEvidence, type F5Remote, type F5ScannerRef } from "./f5-client";
 import type { Entity, EvaluationCase } from "../src/features/nmgr/model";
 import type { NmgrBinding, NmgrJob } from "./nmgr";
 import { buildProfileEvaluationReport } from "./profile-evaluation-report";
 
-export type F5Binding = { sourceId: string; scannerId?: string; scannerName?: string; versionId?: string; projectId?: string; packageId?: string };
+export type F5Binding = { sourceId: string; scannerId?: string; evaluationProjectId?: string; managedIds?: string[]; scannerName?: string; versionId?: string; projectId?: string; packageId?: string };
 export type F5Case = { input: string; expected: "allow" | "block"; phase: "input" | "output" };
 export type F5ProfileGuardrail = { guardrailId: string; name: string; scannerId: string };
 export type F5Work = { name: string; friendlyId?: string; scanner?: ReturnType<typeof scannerBody>; refs: F5ScannerRef[]; cases: F5Case[]; results: ReturnType<typeof scanEvidence>[]; accessIndex: number; publishOnly?: boolean; guardrails?: F5ProfileGuardrail[]; profileEvidence?: EvaluationCase[]; replaceRefs?: boolean };
@@ -83,6 +83,42 @@ async function readScanner(remote: F5Remote, b: F5Binding, e: Entity, published 
 function matchingProject(project: any, id: string, work: F5Work) {
   requireMatch(project?.id === id && project.name === work.name && project.type === "app" && project.config && typeof project.config === "object", "F5 Project identity does not match this operation.");
 }
+async function versionName(remote: F5Remote, row: { id: string; version: string }) {
+  const { scanner } = await remote.request(`/scanners/${uuid.parse(row.id)}?version=${uuid.parse(row.version)}`);
+  requireMatch(scanner?.id === row.id && scanner.versionMeta?.id === row.version, "F5 version changed.");
+  return z.string().min(1).parse(scanner.versionMeta.name);
+}
+
+async function projectRules(remote: F5Remote, projectId: string) {
+  const { projectScanners } = await remote.request(`/projects/${projectId}/scanners`);
+  const data = z.object({
+    configs: z.record(uuid, z.object({ id: uuid, enabled: z.boolean(), version: uuid }).loose()),
+    forcedScanners: z.record(z.string(), z.unknown()),
+  }).parse(projectScanners);
+  requireMatch(!Object.keys(data.forcedScanners).length, "Forced F5 rules require review before deployment.");
+  requireMatch(Object.entries(data.configs).every(([id, row]) => id === row.id), "Invalid project configuration.");
+  return Object.values(data.configs).filter(row => row.enabled);
+}
+
+async function verifyEnabled(remote: F5Remote, projectId: string, refs: F5ScannerRef[]) {
+  const remaining = new Set(refs.map(ref => ref.id));
+  const cursors = new Set<string>();
+  let cursor = "";
+  do {
+    const query = new URLSearchParams({ project: projectId, projectScope: "enabled", limit: "100" });
+    if (cursor) query.set("cursor", cursor);
+    const response = await remote.request("/scanners?" + query);
+    const rows = response.projectScanners?.scanners;
+    const ids = rows && typeof rows === "object" && !Array.isArray(rows) ? Object.keys(rows)
+      : z.array(z.object({ id: z.string() })).parse(response.items ?? response.scanners).map(row => row.id);
+    for (const id of ids) requireMatch(remaining.delete(id), "F5 reported an unexpected enabled Guardrail.");
+    cursor = response.next ?? response.nextCursor ?? "";
+    requireMatch(typeof cursor === "string" && !cursors.has(cursor) && cursors.size <= refs.length, "Invalid F5 pagination.");
+    cursors.add(cursor);
+  } while (cursor);
+  requireMatch(!remaining.size, "F5 did not enable every selected Guardrail.");
+}
+
 function matchingRefs(project: any, refs: F5ScannerRef[]) {
   requireMatch(Array.isArray(project.config?.scanners) && refs.every(ref => {
     const rows = project.config.scanners.filter((r: any) => r.id === ref.id);
@@ -97,6 +133,8 @@ export async function f5Step(e: Entity, binding: NmgrBinding, job: NmgrJob, remo
   const b = binding.f5!;
   requireMatch(b.sourceId === remote.sourceId, "F5 source instance changed. Restore the original F5 address before continuing.");
   const work = job.f5!;
+  const packageIds = [...new Set((work?.refs ?? []).flatMap(ref => ref.packageId ? [ref.packageId] : []))];
+  if (packageIds.length || b.managedIds?.length) requireMatch(remote.localPackageMock || remote.projectRuleSelection, "Project-level rule selection is not enabled for this F5 source.");
   const move = (phase: string) => { job.phase = phase; };
   const profileEvaluation = job.purpose === "profile-evaluation" && Array.isArray(work.guardrails);
   if (job.phase === "f5-scanner-create") {
@@ -142,6 +180,12 @@ export async function f5Step(e: Entity, binding: NmgrBinding, job: NmgrJob, remo
     if (!ref) { move("f5-project-bind"); return; }
     const scanner = (await remote.request(`/scanners/${uuid.parse(ref.id)}?version=${uuid.parse(ref.version)}`)).scanner;
     requireMatch(scanner?.id === ref.id && scanner.versionMeta?.id === ref.version && ((!work.cases.length || !!work.guardrails) ? scanner.versionMeta.published === true : true), "Referenced F5 Scanner version is unavailable.");
+    if (ref.packageId) {
+      requireMatch(scanner.packageId === ref.packageId, "Guardrail group changed after selection.");
+      // Do not modify shared default Guardrail access while configuring a Project.
+      work.accessIndex++;
+      return;
+    }
     const availability = z.object({ global: z.boolean(), projectIds: z.array(z.string()) }).parse(scanner.availability);
     if (!availability.global && !availability.projectIds.includes(projectId)) {
       await remote.request(`/scanners/${ref.id}/access`, "PATCH", { global: false, projectIds: [...availability.projectIds, projectId] });
@@ -153,15 +197,59 @@ export async function f5Step(e: Entity, binding: NmgrBinding, job: NmgrJob, remo
     const projectId = uuid.parse(b.projectId), project = (await remote.request(`/projects/${projectId}`)).project;
     matchingProject(project, projectId, work);
     // Patch only supported config; keep providers, packages and unrelated settings.
-    const profileRefs = ({ id, version, enabled, blocking, mode }: F5ScannerRef) => ({ id, version, enabled, blocking, mode });
-    await remote.request(`/projects/${projectId}`, "PATCH", { config: work.replaceRefs
-      ? { ...project.config, scanners: work.refs.map(profileRefs) }
-      : mergeProjectConfig(project.config, work.refs) });
+    if (recovering && job.status === "uncertain") {
+      // A lost PATCH acknowledgement may conceal a successful write.
+      matchingRefs(project, work.refs);
+      requireMatch(!work.replaceRefs || project.config.scanners.length === work.refs.length,
+        "F5 still has additional Scanner bindings. Review the Project before continuing.");
+      move("f5-project-read");
+      return;
+    }
+    const associated = new Set<string>();
+    if (packageIds.length && !project.config.packages?.length && work.replaceRefs) {
+      const { projectScanners } = await remote.request(`/projects/${projectId}/scanners`);
+      for (const item of Object.values(projectScanners?.scanners ?? {}) as { packageId?: string }[]) {
+        if (item.packageId) associated.add(item.packageId);
+      }
+    }
+    for (const id of packageIds) {
+      if (associated.has(id)) continue;
+      if (!project.config.packages?.some((p: any) => p.id === id && p.enabled !== false))
+        await remote.request(`/projects/${projectId}/scanner-packages/${uuid.parse(id)}`, "POST");
+    }
+    const current = packageIds.length || b.managedIds?.length
+      ? await projectRules(remote, projectId) : project.config.scanners;
+    const desired = new Map(work.refs.map(ref => [ref.id, ref]));
+    const changes = [];
+    for (const row of current) {
+      if (row.enabled !== true || desired.has(row.id)) continue;
+      requireMatch(b.managedIds?.includes(row.id), "Unexpected active F5 Guardrail. Review the project before updating it.");
+      changes.push({ id: row.id, enabled: false, version: await versionName(remote, row) });
+    }
+    for (const ref of work.refs) {
+      if (current.some((row: any) => row.id === ref.id && row.enabled && row.version === ref.version)) continue;
+      changes.push({ id: ref.id, enabled: true, version: await versionName(remote, ref) });
+    }
+    const activate = remote.localPackageMock && e.kind === "Profile" && !work.cases.length;
+    if (changes.length || activate) await remote.request(`/projects/${projectId}`, "PATCH", {
+      ...(changes.length ? { config: { scanners: changes } } : {}),
+      ...(activate ? { deploymentStatus: "deployed" } : {}),
+    });
     move("f5-project-read");
   } else if (job.phase === "f5-project-read") {
     const projectId = uuid.parse(b.projectId), project = (await remote.request(`/projects/${projectId}`)).project;
     matchingProject(project, projectId, work); matchingRefs(project, work.refs);
-    if (!work.cases.length) return "released";
+    if (packageIds.length || b.managedIds?.length) {
+      const scanners = await projectRules(remote, projectId);
+      requireMatch(scanners.length === work.refs.length, "Unexpected enabled F5 Guardrails.");
+      matchingRefs({ config: { scanners } }, work.refs);
+      await verifyEnabled(remote, projectId, work.refs);
+    }
+    if (packageIds.length || b.managedIds) b.managedIds = work.refs.map(ref => ref.id);
+    if (!work.cases.length) {
+      if (remote.localPackageMock) requireMatch(project.deploymentStatus === "deployed", "F5 Mock did not confirm deployment.");
+      return "released";
+    }
     move("f5-scan");
   } else if (job.phase === "f5-scan") {
     const index = work.guardrails ? (work.profileEvidence?.length ?? 0) : work.results.length, test = work.cases[index]!;
@@ -170,10 +258,17 @@ export async function f5Step(e: Entity, binding: NmgrBinding, job: NmgrJob, remo
     const result = await remote.request("/scans", "POST", { input: test.input, project: b.projectId, scanDirection: test.phase === "input" ? "request" : "response", verbose: true, flagOnly: false });
     if (work.guardrails) {
       const evidence = scanProfileEvidence(result, work.refs, work.guardrails, test.phase, test.expected, `case-${index + 1}`);
+      if (packageIds.length && evidence.guardrailResults) {
+        const rows = evidence.guardrailResults;
+        evidence.guardrailResults = [...new Set(rows.map(r => r.guardrailId))].map(guardrailId => {
+          const outcome = rows.some(r => r.guardrailId === guardrailId && r.outcome === "block") ? "block" as const : "allow" as const;
+          return { guardrailId, outcome, passed: outcome === test.expected };
+        });
+      }
       (work.profileEvidence ??= []).push(evidence);
       if (work.profileEvidence.length === work.cases.length) {
         const results = work.profileEvidence, passed = results.every(row => row.passed), end = new Date().toISOString();
-        const report = buildProfileEvaluationReport({ results, guardrails: work.guardrails.map(item => ({ id: item.guardrailId, name: item.name })) });
+        const report = buildProfileEvaluationReport({ results, guardrails: [...new Map(work.guardrails.map(item => [item.guardrailId, { id: item.guardrailId, name: item.name }])).values()] });
         const runId = job.evaluationId ?? work.friendlyId ?? work.name;
         e.runs = [{ id: runId, version: e.version, configurationRevision: e.configurationRevision ?? 0, base: e.deployed, dataset: job.dataset!, datasetSource: "custom", passed, start: job.started, end, cases: results.length, tester: "IT Admin",
           evidence: { source: "F5", status: passed ? "passed" : "failed", results, failureReason: passed ? null : "One or more F5 Profile acceptance cases did not pass." }, report }, ...e.runs.filter(run => run.id !== runId)];

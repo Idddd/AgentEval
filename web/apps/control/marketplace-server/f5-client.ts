@@ -6,9 +6,9 @@ import { DeploymentError, upstreamFailure } from "./diagnostics";
 import { logF5 } from "./f5-trace";
 import type { UnifiedConfig } from "../src/features/business-demo/evaluation";
 
-export type F5Configuration = { base: string; token: string; sourceId: string; adminIds: string[] };
-export interface F5Remote { sourceId: string; adminIds: string[]; request(path: string, method?: string, body?: unknown): Promise<any> }
-export type F5ScannerRef = { id: string; version: string; direction: "request" | "response" | "both"; enabled: true; blocking: true; mode: "block" };
+export type F5Configuration = { projectRuleSelection?: boolean; base: string; token: string; sourceId: string; adminIds: string[] };
+export interface F5Remote { projectRuleSelection?: boolean; localPackageMock?: boolean; sourceId: string; adminIds: string[]; request(path: string, method?: string, body?: unknown): Promise<any> }
+export type F5ScannerRef = { packageId?: string; id: string; version: string; direction: "request" | "response" | "both"; enabled: true; blocking: true; mode: "block" };
 /** Accept the F5 UI origin or the documented /backend/v1 API base; return one canonical API base. */
 export function normalizeF5Base(raw: string): string | undefined {
   try {
@@ -30,11 +30,11 @@ export function f5Configuration(env: NodeJS.ProcessEnv): F5Configuration | undef
     const token = (env.F5_API_TOKEN_FILE ? readFileSync(env.F5_API_TOKEN_FILE, "utf8") : env.F5_API_TOKEN ?? "").trim();
     if (!token || /\s/.test(token)) throw new Error();
     const adminIds = (env.F5_PROJECT_ADMIN_IDS ?? "").split(",").map(x => x.trim()).filter(Boolean);
-    return { base, token, adminIds, sourceId: createHash("sha256").update(base).digest("hex").slice(0, 16) };
+    return { base, token, adminIds, ...(env.F5_PROJECT_RULE_SELECTION_URL && normalizeF5Base(env.F5_PROJECT_RULE_SELECTION_URL) === base ? { projectRuleSelection: true } : {}), sourceId: createHash("sha256").update(base).digest("hex").slice(0, 16) };
   } catch { throw new DeploymentError("f5", "f5_config_invalid", "F5 configuration requires an HTTPS F5 URL (the /backend/v1 API base is added when omitted) and a server token. Check F5_API_URL and F5_API_TOKEN_FILE or F5_API_TOKEN."); }
 }
 export function createF5Client(config: F5Configuration, fetcher: typeof fetch = fetch): F5Remote {
-  return { sourceId: config.sourceId, adminIds: config.adminIds, async request(path, method = "GET", body) {
+  return { projectRuleSelection: config.projectRuleSelection === true, localPackageMock: new URL(config.base).origin === "http://127.0.0.1:18098", sourceId: config.sourceId, adminIds: config.adminIds, async request(path, method = "GET", body) {
     if (!/^\/(scanners|scanner-packages|projects|scans)(?:\/|\?|$)/.test(path) || /[\\#]/.test(path) || path.includes("..")) throw new StoreError(422, "Invalid F5 resource path.");
     const requestId = randomUUID(), started = Date.now();
     const metadata = { requestId, sourceId: config.sourceId, method, path: path.split("?")[0] };
@@ -48,6 +48,10 @@ export function createF5Client(config: F5Configuration, fetcher: typeof fetch = 
       catch (error) { throw new DeploymentError("f5", "f5_unreachable", "F5 connection failed or timed out. Check URL, DNS, network and TLS CA. Reconcile before retrying a write.", undefined, 502, error); }
       status = response.status;
       if (!response.ok) throw await upstreamFailure("f5", `f5_http_${response.status}`, `F5 request failed (${response.status}). Check permissions, configuration and backend logs.`, response);
+      if (method === "PATCH" && response.status === 204 && path.startsWith("/projects/")) {
+        logF5("f5_request_completed", { ...metadata, status, durationMs: Date.now() - started, outcome: "success" });
+        return {}; // The next phase reads back and verifies the Project configuration.
+      }
       if (!response.headers.get("content-type")?.includes("application/json")) throw await upstreamFailure("f5", "f5_response_invalid", "F5 returned an incompatible response. Check F5_API_URL, gateway routing and API compatibility.", response);
       let result: unknown;
       try { result = await response.json(); } catch { throw new DeploymentError("f5", "f5_response_invalid", "F5 returned invalid JSON or the response body timed out. Reconcile before retrying a write.", undefined, 502); }
@@ -90,6 +94,11 @@ export function scanEvidence(raw: any, scannerId: string, version: string, phase
 /** A successful HTTP response alone does not establish vendor API compatibility. */
 export async function probeF5(remote: F5Remote) {
   const result = await remote.request("/scanners");
-  if (!result || !Array.isArray(result.scanners) || result.scanners.some((item: any) => !item || typeof item.id !== "string" || typeof item.name !== "string"))
+  const inventory = result?.projectScanners?.scanners;
+  const mapped = inventory && typeof inventory === "object" && !Array.isArray(inventory)
+    ? Object.entries(inventory).map(([id, value]) => value && typeof value === "object" && "id" in value && value.id === id ? value : null)
+    : undefined;
+  const rows = result?.scanners ?? result?.items ?? mapped;
+  if (!z.array(z.object({ id: z.string().min(1), name: z.string() })).safeParse(rows).success)
     throw new DeploymentError("f5", "f5_catalog_invalid", "F5 scanner list is incompatible. Check the /backend/v1 URL, gateway routing and F5 API version.", undefined, 502);
 }

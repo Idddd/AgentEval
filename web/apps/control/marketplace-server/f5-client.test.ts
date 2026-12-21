@@ -1,9 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { createF5Client, f5Configuration, scannerBody, scanEvidence, mergeProjectConfig } from "./f5-client";
+import { createF5Client, f5Configuration, scannerBody, scanEvidence, mergeProjectConfig, probeF5 } from "./f5-client";
 
 const scannerId = "0195b395-4c48-7061-833c-e78e946969ba";
 const version = "01982c91-c665-7082-a8b8-b400bac9ec4d";
 describe("F5 documented contract", () => {
+  it("probes a keyed project scanner inventory and rejects mismatched IDs", async () => {
+    const member = { id: scannerId, name: "Prompt injection guardrail" };
+    const remote = { adminIds: [], sourceId: "test", request: async () => ({ projectScanners: { scanners: { [scannerId]: member } } }) };
+    await expect(probeF5(remote)).resolves.toBeUndefined();
+    member.id = "other";
+    await expect(probeF5(remote)).rejects.toThrow(/incompatible/);
+  });
+  it("accepts an empty 204 for a Project update awaiting readback", async () => {
+    const remote = createF5Client({ base: "https://f5.local/backend/v1", token: "test", sourceId: "test", adminIds: [] },
+      async () => new Response(null, { status: 204 }));
+    await expect(remote.request("/projects/example", "PATCH", { config: {} })).resolves.toEqual({});
+  });
   it("keeps F5 optional but refuses incomplete or unsafe enabled configuration", () => {
     expect(f5Configuration({})).toBeUndefined();
     for (const url of ["https://f5.local/backend/v1?token=x", "https://u:p@f5.local/backend/v1", "http://f5.local/backend/v1"]) {
@@ -73,4 +85,12 @@ it("logs successful and failed requests without credentials or content, with a s
     expect(events.some(e => e.code === "f5_http_403")).toBe(true);
     expect(JSON.stringify(events)).not.toMatch(/private-credential|sensitive scan text/);
   } finally { log.mockRestore(); }
+});
+
+it("limits project-level selection to the explicitly configured upstream", () => {
+  const env = { F5_API_URL: "https://uat.example.test", F5_API_TOKEN: "test" };
+  expect(createF5Client(f5Configuration(env)!).projectRuleSelection).toBe(false);
+  const configured = { ...env, F5_PROJECT_RULE_SELECTION_URL: env.F5_API_URL + "/backend/v1" };
+  expect(createF5Client(f5Configuration(configured)!).projectRuleSelection).toBe(true);
+  expect(createF5Client(f5Configuration({ ...configured, F5_API_URL: "https://other.example.test" })!).projectRuleSelection).toBe(false);
 });

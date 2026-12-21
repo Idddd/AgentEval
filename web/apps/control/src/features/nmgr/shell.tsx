@@ -77,6 +77,16 @@ function ShellContent({
   children,
 }: Props) {
   const role = roleForOwner(owner);
+  const sections = identity ? [
+    { label: "Dashboard", kind: "Profile", view: "dashboard" },
+    { label: "Guardrails", kind: "Guardrail", view: "repository" },
+    { label: "Profiles", kind: "Profile", view: "repository" },
+    { label: "Trace", kind: "Profile", view: "audit" },
+  ] as const : workbenchNavigation[role];
+  const isCurrent = (k: Kind, v: View) => kind === k && (view === v ||
+    v === "measure" && ["runners", "protection"].includes(view) ||
+    v === "dashboard" && view === "operations" ||
+    v === "repository" && (view === "request" || !!identity && ["signoff", "tests", "deploy"].includes(view)));
   const { isMobile, state, setOpenMobile } = useSidebar();
   const compact = !isMobile && state === "collapsed";
   const headerRef = useRef<HTMLElement>(null);
@@ -103,24 +113,10 @@ function ShellContent({
   const nav = (k: Kind, v: View, label: string, Icon: typeof ShieldCheck) => (
     <SidebarMenuItem key={`${k}-${v}`}>
       <SidebarMenuButton
-        isActive={
-          kind === k &&
-          (view === v ||
-            (v === "measure" && ["runners", "protection"].includes(view)) ||
-            (v === "dashboard" && view === "operations") ||
-            (v === "repository" && view === "request"))
-        }
+        isActive={isCurrent(k, v)}
         tooltip={label}
         aria-label={label}
-        aria-current={
-          kind === k &&
-          (view === v ||
-            (v === "measure" && ["runners", "protection"].includes(view)) ||
-            (v === "dashboard" && view === "operations") ||
-            (v === "repository" && view === "request"))
-            ? "page"
-            : undefined
-        }
+        aria-current={isCurrent(k, v) ? "page" : undefined}
         onClick={() => navigate(k, v)}
       >
         <Icon />
@@ -141,7 +137,7 @@ function ShellContent({
         <SidebarHeader className="nm-workspace-identity gap-1.5 border-b border-sidebar-border p-2">
           <button
             aria-label="Home"
-            onClick={() => navigate(...homeFor(role))}
+            onClick={() => identity && role === "User Admin" ? navigate("Guardrail", "repository") : navigate(...homeFor(role))}
             className="flex min-h-11 min-w-0 items-center gap-3 px-2 group-data-[collapsible=icon]:mx-auto group-data-[collapsible=icon]:size-11 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
           >
             <BrandMark className="size-8 shrink-0" />
@@ -168,7 +164,7 @@ function ShellContent({
             <SidebarGroup>
               <SidebarGroupContent>
                 <SidebarMenu>
-                  {[...workbenchNavigation[role], ...(enableMeasure && !identity ? [{ kind: "Profile" as const, view: "measure" as const, label: "Measure" }] : [])].filter((item) => item.view !== "enforce").map((item) =>
+                  {[...sections, ...(enableMeasure && !identity ? [{ kind: "Profile" as const, view: "measure" as const, label: "Measure" }] : [])].filter((item) => item.view !== "enforce").map((item) =>
                     nav(
                       item.kind,
                       item.view,
@@ -209,7 +205,7 @@ function ShellContent({
         <SidebarRail />
       </Sidebar>
       <SidebarInset
-        className={`nm-app ${["dashboard", "operations", "logs"].includes(view) ? "nm-operations" : ""}`}
+        className={`nm-app ${identity ? "nm-live" : ""} ${["dashboard", "operations", "logs"].includes(view) ? "nm-operations" : ""}`}
       >
         <header
           ref={headerRef}

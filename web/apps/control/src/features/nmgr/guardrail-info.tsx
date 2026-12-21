@@ -1,3 +1,4 @@
+import { locationLabel } from "./locations";
 import { profilesUsingGuardrail, sourceLabel } from "./model";
 import { ChevronRight } from "lucide-react";
 import type { Entity, State } from "./model";
@@ -32,7 +33,7 @@ export function GuardrailInfo({
             ["Mandatory", item.mandatory ? "Yes" : "No"],
             [
               "Target regions",
-              item.location === "ALL" ? "All regions" : item.location,
+              locationLabel(item.location),
             ],
             [
               "Last updated",

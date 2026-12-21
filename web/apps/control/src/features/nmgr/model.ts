@@ -1,3 +1,4 @@
+import { canonicalLocation } from "./locations";
 import { configError, type UnifiedConfig } from "../business-demo/evaluation";
 import { defaultNmgrDemo } from "./mock-data";
 import type { Entity as OperatingProfile } from "../business-demo/model";
@@ -83,6 +84,7 @@ export type Run = {
   cases: number;
 };
 export type F5CatalogInfo = {
+  modifiedAt?: string;
   currentVersionId?: string;
   direction?: string;
   versions: Array<{ id: string; name: string; published: boolean; description?: string | undefined; createdAt?: string | undefined; direction?: string | undefined }>;
@@ -158,8 +160,20 @@ export type Revision = Pick<
 > & { threshold?: number; thresholdMetric?: Entity["thresholdMetric"]; thresholdWindow?: number | undefined };
 export function profilesUsingGuardrail(state: State, id: string) {
   return state.entities.filter(profile => profile.kind === "Profile" && !isTerminalStatus(profile.status) &&
-    profile.deployed !== null && profile.deployedRefs.includes(id));
+    ((profile.imported?.available && profile.refs.includes(id)) || (profile.deployed !== null && profile.deployedRefs.includes(id))));
 }
+/** Draft references and the currently deployed revision can both block retirement. */
+export function retirementBlockers(state: State, id: string) {
+  return state.entities.filter(profile => profile.kind === "Profile" && !isTerminalStatus(profile.status) &&
+    (profile.refs.includes(id) || ((profile.imported?.available && profile.refs.includes(id)) || (profile.deployed !== null && profile.deployedRefs.includes(id)))));
+}
+
+export function retirementWait(job?: { status: string; inflight?: boolean }) {
+  if (job?.inflight || job?.status === "uncertain") return "Verify the backend outcome before archiving this record.";
+  if (job?.status === "pending") return "Wait for the pending backend operation to finish.";
+  return "";
+}
+export const providerFilterValue = (item: Entity) => item.sourcePending ? "pending" : item.provider ?? "NeMo";
 export const sourceLabel = (item: Entity) => item.sourcePending ? "Pending Tech selection" : item.provider ?? "NeMo";
 export type CatalogType =
   | "nemo-policy"
@@ -186,11 +200,11 @@ export function catalogTypeName(type: CatalogType): string {
     case "f5-custom-guardrail": return "Custom Guardrail";
     case "f5-guardrail-package": return "Guardrail Package";
     case "f5-profile": return "Profile";
-    case "f5-package-member": return "Package Guardrail";
+    case "f5-package-member": return "Default Guardrail";
   }
 }
 export function isGuardrailCatalogEntry(item: Entity) {
-  return item.kind === "Guardrail" && catalogType(item) !== "f5-package-member";
+  return item.kind === "Guardrail" && catalogType(item) !== "f5-guardrail-package";
 }
 export function deployedEntity(item: Entity): Entity {
   const saved =
@@ -288,8 +302,7 @@ export function allowed(e: Entity, action: Action, role: Role): boolean {
     case "decommission":
       return (
         role === "User Admin" &&
-        !e.imported &&
-        ["SIGNED OFF", "DEPLOYED"].includes(e.status)
+        (e.imported ? e.imported.available === false : ["SIGNED OFF", "DEPLOYED"].includes(e.status))
       );
     case "revise":
       return (
@@ -455,13 +468,15 @@ export function addEntity(state: State, e: Entity, role: Role = "User"): State {
     );
   if (state.entities.some((x) => x.id === e.id))
     throw new Error("This ID has already been taken.");
+  if (e.kind === "Profile" && new Set(e.refs).size !== e.refs.length)
+    throw new Error("Select each Guardrail only once.");
   if (
     e.kind === "Profile" &&
     (!e.refs.length ||
       e.refs.some(
         (id) =>
           !state.entities.some(
-            (g) => g.id === id && g.kind === "Guardrail" && g.deployed !== null && !isTerminalStatus(g.status),
+            (g) => g.id === id && g.kind === "Guardrail" && (g.deployed !== null || (g.imported?.available && g.imported.bindable && g.imported.f5?.package)) && !isTerminalStatus(g.status),
           ),
       ))
   )
@@ -475,9 +490,9 @@ export function addEntity(state: State, e: Entity, role: Role = "User"): State {
           g.deployed !== null &&
           !isTerminalStatus(g.status) &&
           g.mandatory &&
-          (g.location === "ALL" ||
-            e.location === "ALL" ||
-            g.location === e.location),
+          (canonicalLocation(g.location) === "ALL" ||
+            canonicalLocation(e.location) === "ALL" ||
+            canonicalLocation(g.location) === canonicalLocation(e.location)),
       );
     if (mandatory.some((g) => !e.refs.includes(g.id)))
       throw new Error(

@@ -59,7 +59,7 @@ const queryFields = {
   sort: field("Resource column used to sort before pagination: updated, id, or name.", "Last Modified, ID or name sort in an API-driven list."),
   status: field("Exact stored workflow status. Send the enum value rather than the display label.", "Status filter. For example Evaluation ready uses TEST READY."),
   kind: field("Restrict the list to Guardrail or Profile.", "Use the active Guardrail or Profile Sign-Off or Deployment page."),
-  provider: field("Restrict results to the implemented NeMo or F5 source.", "Provider filter in an API-driven list."),
+  provider: field("Filter by NeMo or F5. Use pending for requests awaiting Tech provider selection.", "Provider filter in an API-driven list."),
   unit: field("Exact control-unit filter within the caller's authorized scope.", "Control Unit filter on resource lists."),
   bu: field("Business unit filter matched against attributes.bu. An entity with bu ALL matches every selected value.", "BSU checkboxes in the Profile Evaluation sidebar."),
   location: field("Location filter. An entity scoped to ALL matches every selected location.", "Location checkboxes in the Profile Evaluation sidebar."),

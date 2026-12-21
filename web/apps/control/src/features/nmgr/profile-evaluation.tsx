@@ -12,6 +12,7 @@ import { currentProfileRun, profileStatusTone, ProfileReviewReport } from "./pro
 type ProfileCase = { input: string; expected: "allow" | "block"; phase: "input" | "output" };
 const maxDatasetBytes = 1_000_000;
 const evaluationFilterFields = [
+  { key: "provider", label: "Provider", options: ["NeMo", "F5"] },
   { key: "status", label: "Status", options: studioStatuses },
   { key: "unit", label: "Control unit", options: ["ISS", "RMG", "LCS", "Line 1.5", "Line 2"] },
   { key: "bu", label: "BSU", options: ["CBG", "IBG", "ISS", "RMG", "Compliance", "GFM", "GFMT"] },
@@ -56,7 +57,7 @@ async function parseDataset(file: File): Promise<ProfileCase[]> {
   });
 }
 
-function RunEvaluationSheet({ item, busy, commandError, onClose, onRun }: {
+function RunEvaluationSheet({ localF5, item, busy, commandError, onClose, onRun }: { localF5?: boolean;
   item: Entity; busy: boolean; commandError?: string | undefined; onClose: () => void;
   onRun: (input: { dataset: string; cases?: ProfileCase[] }) => Promise<boolean>;
 }) {
@@ -87,7 +88,7 @@ function RunEvaluationSheet({ item, busy, commandError, onClose, onRun }: {
     footer={<><Button variant="outline" disabled={busy} onClick={onClose}>Cancel</Button><Button disabled={!canRun} onClick={() => void submit()}>{busy ? "Starting…" : "Run Evaluation"}</Button></>}>
     <div className="nm-pf-sheet-summary">
       <strong>{item.name}</strong>
-      <p>Target 1.0 · Base {item.deployed === null ? "None" : `v${item.deployed}`}</p>
+      <p>Target v{item.version}.0{item.deployed != null && ` · Base v${item.deployed}.0`}</p>
       <p>Control Unit: {item.unit} · Location: {item.location} · Approver: {item.approver}</p>
     </div>
     <>
@@ -97,6 +98,10 @@ function RunEvaluationSheet({ item, busy, commandError, onClose, onRun }: {
           <option value="custom">{customName ? `${customName} (${cases?.length ?? 0} cases)` : requiresCustom ? "Custom dataset (upload required)" : "Custom dataset"}</option>
         </select>
       </label>
+        {requiresCustom && localF5 && <Button type="button" variant="outline" onClick={() => {
+          setCases([{input: "secret", expected: "block", phase: "input"}, {input: "hello", expected: "allow", phase: "input"}]);
+          setCustomName("F5 local acceptance"); setFileError(""); setDatasetChoice("custom");
+        }}>Use local F5 cases</Button>}
       <label className="nm-pf-field"><span>Upload Custom Dataset (JSON Array of Cases)</span>
         <div className="nm-pf-file-row"><Input key={inputKey.current} type="file" accept="application/json,.json" aria-label="Upload custom dataset" onChange={event => void chooseFile(event.target.files?.[0])} />
           {customName && <Button type="button" size="icon" variant="ghost" aria-label="Remove custom dataset" onClick={() => { inputKey.current++; void chooseFile(undefined); }}><X size={16} /></Button>}</div>
@@ -157,7 +162,7 @@ function ProfileEvaluationSide({ item, state, busy, job, onBack, onRun, onReconc
   return <div className="nm-pf-overlay" onMouseDown={event => { if (event.target === event.currentTarget) onBack(); }}>
     <aside className="nm-pf-sheet nm-pf-evaluation-side" role="dialog" aria-label="Profile Evaluation details">
       <div className="nm-pf-sheet-head">
-        <div><Button variant="ghost" onClick={onBack} className="nm-pf-back-inline">← Back to Profile Evaluation</Button><h2>{item.name}</h2></div>
+        <div><Button variant="ghost" onClick={onBack} className="nm-pf-back-inline">← Back to Profiles</Button><h2>{item.name}</h2></div>
         <Button size="icon" variant="ghost" aria-label="Close" onClick={onBack}><X size={18} /></Button>
       </div>
       <div className="nm-pf-sheet-body">
@@ -175,7 +180,7 @@ function ProfileEvaluationSide({ item, state, busy, job, onBack, onRun, onReconc
         {item.status === "TEST FAILED" && <p className="nm-callout nm-pf-failure-callout">Evaluation failed. Review the failed cases and rerun the evaluation after any agreed changes.</p>}
         {evaluating && <div role="status" className="nm-callout"><strong>{job.status === "uncertain" ? "Verifying the evaluation outcome…" : "Evaluation in progress…"}</strong><p>Dataset: {job.dataset ?? "Profile acceptance suite"}</p></div>}
         {job?.message && (["failed", "uncertain"].includes(job.status) || job.inflight) && <p role="alert" className="nm-callout nm-connection-error">{job.message}</p>}
-        {recoverable && <div><Button variant="outline" disabled={busy} onClick={() => void onReconcile()}>Reconcile with NeMo</Button></div>}
+        {recoverable && <div><Button variant="outline" disabled={busy} onClick={() => void onReconcile()}>Reconcile with {item.provider ?? "NeMo"}</Button></div>}
         {showReport && run?.report && <div className="nm-pf-side-report"><ProfileReviewReport item={item} run={run} readOnly /></div>}
         <div><h3>Guardrails ({item.refs.length})</h3><ul className="nm-live-refs">{item.refs.map(ref => <li key={ref}><button type="button" className="nm-link" onClick={() => onOpenGuardrail(ref)}>{state.entities.find(entity => entity.id === ref)?.name ?? ref}</button><small>{ref}</small></li>)}</ul></div>
       </div>
@@ -183,7 +188,7 @@ function ProfileEvaluationSide({ item, state, busy, job, onBack, onRun, onReconc
   </div>;
 }
 
-export function ProfileEvaluationWorkbench({ items, state, role, selectedId, busy, job, commandError, onSelect, onRunEvaluation, onReconcile, onOpenGuardrail }: {
+export function ProfileEvaluationWorkbench({ localF5, items, state, role, selectedId, busy, job, commandError, onSelect, onRunEvaluation, onReconcile, onOpenGuardrail }: { localF5?: boolean;
   items: Entity[]; state: State; role: Role; selectedId: string; busy: boolean; job?: NmgrJob | undefined; commandError?: string | undefined;
   onSelect: (id: string) => void; onRunEvaluation: (item: Entity, input: { dataset: string; cases?: ProfileCase[] }) => Promise<boolean>;
   onReconcile: (item: Entity) => Promise<boolean>; onOpenGuardrail: (id: string) => void;
@@ -197,7 +202,7 @@ export function ProfileEvaluationWorkbench({ items, state, role, selectedId, bus
     <EvaluationList kind="Profile" items={items} search={search} onSearch={setSearch} filters={filters} onFilters={setFilters} onOpen={onSelect} />
     {selected && !runOpen && <ProfileEvaluationSide item={selected} state={state} busy={busy} job={job} onBack={() => onSelect("")}
       onRun={() => setRunOpen(true)} onReconcile={() => onReconcile(selected)} onOpenGuardrail={onOpenGuardrail} />}
-    {selected && runOpen && <RunEvaluationSheet item={selected} busy={busy} commandError={commandError} onClose={() => setRunOpen(false)}
+    {selected && runOpen && <RunEvaluationSheet localF5={!!localF5} item={selected} busy={busy} commandError={commandError} onClose={() => setRunOpen(false)}
       onRun={async input => {
         const saved = await onRunEvaluation(selected, input);
         if (saved) setRunOpen(false);

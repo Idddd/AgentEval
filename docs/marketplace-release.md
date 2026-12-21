@@ -1,7 +1,9 @@
-# AI Marketplace deployment — v0.3.3
+# AI Marketplace deployment — v0.3.4
 
-Image: `ghcr.io/idddd/tali-ui-demo:0.3.3` (Linux amd64).
-Chart: `oci://ghcr.io/idddd/charts/tali-ui-demo`, version `0.3.3`.
+Image: `ghcr.io/idddd/tali-ui-demo:0.3.4` (Linux amd64).
+Chart: `oci://ghcr.io/idddd/charts/tali-ui-demo`, version `0.3.4`.
+
+Version 0.3.4 adds independent F5 Guardrail selection per Profile, incremental project updates, isolated revision evaluation and role-specific task lists. See [F5 configuration](f5-catalog-import.md) before enabling writes.
 
 Version 0.3.3 completes the V3 Profile Evaluation lifecycle for NeMo and F5 Profiles, including Draft/Request Evaluation, persisted reports, gated sign-off, and the Tech Profile Evaluation workspace. It also unifies the Guardrail Evaluation list with Profile Evaluation, removes the stray Tech Profile Deployment menu, tidies backend diagnostics, and uses past-tense result labels (`Passed`, `Blocked`, `Modified`).
 
@@ -38,19 +40,19 @@ V3 now needs only a NeMo API URL, business API token and full PostgreSQL/MariaDB
 ## Start or upgrade
 
 ```sh
-docker pull ghcr.io/idddd/tali-ui-demo:0.3.3
+docker pull ghcr.io/idddd/tali-ui-demo:0.3.4
 docker run -d --name ai-marketplace -p 18082:8080 \
   -v marketplace-connections:/var/lib/marketplace/connection \
   -e MARKETPLACE_CONNECTION_DIR=/var/lib/marketplace/connection \
   -e MARKETPLACE_CONNECTION_PERSISTENT=true \
-ghcr.io/idddd/tali-ui-demo:0.3.3
+ghcr.io/idddd/tali-ui-demo:0.3.4
 ```
 
 Open `/v3/guardrails` to configure connections, or `/v2/guardrails` for Mock.
 
 ```sh
 helm upgrade --install tali-ui-demo oci://ghcr.io/idddd/charts/tali-ui-demo \
-  --version 0.3.3 --namespace YOUR_NAMESPACE -f values.uat.yaml
+  --version 0.3.4 --namespace YOUR_NAMESPACE -f values.uat.yaml
 ```
 
 Keep the existing release name, namespace, registry, Istio and resource settings. Preserve `workspaceId` and NeMo URL to retain the same workspace. The new chart defaults read token/DB URL from existing Secret `tali`, keys `tali-guard-bootstrap-user-ini` and `tali-guard-postgresql-init`. Override Secret references only when names differ. Credentials belong in Secrets. For independent evaluation, fill in the actual service address in a deployment values file outside the source repository using the [Evaluate values template](../deploy/values.evaluation.example.yaml).
@@ -79,9 +81,9 @@ V3 failures include component, code, setting names and Reference matching `X-Req
 ## Internal registry and offline artifacts
 
 ```sh
-docker pull ghcr.io/idddd/tali-ui-demo:0.3.3
-docker tag ghcr.io/idddd/tali-ui-demo:0.3.3 INTERNAL_REGISTRY/tali-ui:0.3.3
-docker push INTERNAL_REGISTRY/tali-ui:0.3.3
+docker pull ghcr.io/idddd/tali-ui-demo:0.3.4
+docker tag ghcr.io/idddd/tali-ui-demo:0.3.4 INTERNAL_REGISTRY/tali-ui:0.3.4
+docker push INTERNAL_REGISTRY/tali-ui:0.3.4
 ```
 
 The published image embeds its matching chart and sanitized source archive:
@@ -92,8 +94,8 @@ The published image embeds its matching chart and sanitized source archive:
 - `/opt/marketplace/check-nemo.mjs`
 
 ```sh
-container=$(docker create ghcr.io/idddd/tali-ui-demo:0.3.3)
-docker cp "$container:/opt/tali/helm/tali-UI-demo.tgz" ./tali-ui-demo-0.3.3.tgz
+container=$(docker create ghcr.io/idddd/tali-ui-demo:0.3.4)
+docker cp "$container:/opt/tali/helm/tali-UI-demo.tgz" ./tali-ui-demo-0.3.4.tgz
 docker cp "$container:/opt/tali/source/project-source.zip" ./project-source.zip
 docker cp "$container:/opt/tali/source/project-source.zip.sha256" ./project-source.zip.sha256
 docker rm "$container"
@@ -102,7 +104,7 @@ sha256sum -c project-source.zip.sha256
 
 Source excludes real credentials, local environment files, databases, logs, dependencies and generated output. Public localhost TLS fixtures are test-only. The release workflow verifies startup, embedded source/chart integrity, Helm templates and 16 synthetic dependency failures before publishing the OCI chart. Release assets include checksums; validate offline archives before importing.
 
-See [v0.3.3 verification](uat/v0.3.3-release-validation.md) and [F5 deployment and troubleshooting](uat/2026-11-05-f5-integration.md).
+See [v0.3.4 verification](uat/v0.3.4-release-validation.md) and [F5 deployment and troubleshooting](uat/2026-11-05-f5-integration.md).
 
 ## Independent evaluation
 

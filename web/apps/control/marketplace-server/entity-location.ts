@@ -1,3 +1,5 @@
+import { canonicalLocation } from "../src/features/nmgr/locations";
+
 const placeholders = new Set(["", "—", "–", "-", "--", "n/a", "na", "none", "null", "undefined", "unknown"]);
 
 /**
@@ -8,5 +10,5 @@ const placeholders = new Set(["", "—", "–", "-", "--", "n/a", "na", "none", 
  */
 export function normalizeLocation(value: string | null | undefined): string {
   const text = (value ?? "").trim();
-  return placeholders.has(text.toLowerCase()) ? "ALL" : text;
+  return placeholders.has(text.toLowerCase()) ? "ALL" : canonicalLocation(text);
 }

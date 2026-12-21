@@ -40,14 +40,14 @@ it("imports every page, exact versions and disabled/unresolved Project bindings 
   const project = view.state.entities.find(e => e.kind === "Profile")!;
   expect(scanner.imported).toMatchObject({ available: true, publishedVersion: versionId, bindable: true, f5: { currentVersionId: versionId, versions: [{ id: versionId }, { id: olderId }] } });
   expect(project.imported?.f5?.scannerBindings).toEqual(f.responses[`/projects/${projectId}`].project.config.scanners);
-  expect(project.refs).toEqual([scanner.id]); expect(project.deployed).toBeNull();
+  expect(project.refs).toEqual([]); expect(project.deployed).toBeNull();
   expect(project.imported?.f5?.deploymentStatus).toBe("draft");
   expect(JSON.stringify(await f.db.readDocument())).not.toContain("NEVER_PERSIST");
   expect((await f.service.importF5Resources(actor)).state.entities.map(e => e.id)).toEqual(view.state.entities.map(e => e.id));
   expect(f.remote.request.mock.calls.every(call => call.length === 1)).toBe(true);
   await expect(f.service.command(actor, { type: "action", action: "request", id: project.id, expectedRevision: (await f.service.snapshot(actor)).revision, requestId: crypto.randomUUID() }, { request: vi.fn() })).rejects.toThrow(/managed in F5/);
 });
-it("imports F5 Guardrail Packages as top-level Guardrails and keeps package members under the package", async () => {
+it("imports F5 package members as individual Guardrails", async () => {
   const f = fixture();
   const packageId = "55555555-5555-4555-8555-555555555555";
   f.responses["/scanner-packages?limit=100"] = { packages: [{ id: packageId }], next: null };
@@ -61,18 +61,95 @@ it("imports F5 Guardrail Packages as top-level Guardrails and keeps package memb
   const guardrails = view.state.entities.filter(e => e.kind === "Guardrail");
   expect(guardrails).toHaveLength(1);
   const pkg = guardrails[0]!;
-  expect(pkg).toMatchObject({ name: "F5 Recommended Pack", provider: "F5" });
-  expect(pkg.imported?.bindable).toBe(false);
-  expect(pkg.imported?.f5?.package).toMatchObject({
-    scannerIds: [scannerId], direction: "both", sourceType: "vendor", vendored: true,
-    members: [{ id: scannerId, name: "Packaged Prompt Injection", type: "genai", direction: "both", version: "v2" }],
-  });
+  expect(pkg).toMatchObject({ name: "Packaged Prompt Injection", provider: "F5", imported: { bindable: false, remoteId: scannerId, f5: { packageId, configType: "genai" } } });
   expect(JSON.stringify(view)).not.toContain("private");
   expect(Object.values(view.bindings).some(binding => binding.f5?.packageId === packageId)).toBe(true);
-  expect(view.state.entities.find(e => e.kind === "Guardrail" && e.imported?.remoteId === scannerId)).toBeUndefined();
+  expect(view.state.entities.find(e => e.kind === "Guardrail" && e.imported?.remoteId === scannerId)).toBe(pkg);
   assertOpenApiSchema("Workspace", view);
   expect((await f.service.importF5Resources(actor)).state.entities.map(e => e.id)).toEqual(view.state.entities.map(e => e.id));
 });
+it("imports F5 items, resolves Project names by ID, and joins package members to the Project Scanner inventory", async () => {
+  const f = fixture();
+  const packageId = "example-package";
+  const missingMember = "example-unresolved-scanner";
+  f.responses["/scanner-packages?limit=100"] = {
+    items: [{ id: packageId, name: "Default F5 protection", scannerIds: [scannerId, missingMember], vendored: true }],
+    rollouts: { accepted: { [scannerId]: "2026-05-v2", [missingMember]: "2026-05-v1" } },
+  };
+  f.responses["/projects?limit=100"] = { items: [{ id: projectId, name: "Customer service project" }] };
+  f.responses[`/projects/${projectId}`] = {
+    project: { id: projectId, name: projectId, updatedAt: "2026-12-16T10:30:00Z", config: { scanners: [{ id: scannerId, version: versionId }] } },
+    projectScanners: { scanners: {
+      [scannerId]: { id: scannerId, packageId, name: "Custom protection", direction: "request",
+        config: { type: "custom", input: "DO_NOT_KEEP_RAW_POLICY" },
+        versionMeta: { id: versionId, name: "2026-05-v2", published: true } },
+    } },
+  };
+  const view = await f.service.importF5Resources(actor);
+  const pkg = view.state.entities.find(e => e.kind === "Guardrail")!;
+  const profile = view.state.entities.find(e => e.kind === "Profile")!;
+  expect(view.state.entities).toHaveLength(2);
+  expect(profile).toMatchObject({ name: "Customer service project", refs: [pkg.id], imported: { f5: { modifiedAt: "2026-12-16T10:30:00Z" } } });
+  expect(pkg.name).toBe("Custom protection");
+  expect(pkg.imported?.f5?.packageId).toBe(packageId);
+  expect(JSON.stringify(await f.db.readDocument())).not.toContain("DO_NOT_KEEP_RAW_POLICY");
+  assertOpenApiSchema("Workspace", view);
+});
+
+it("replays the F5 console package and five projects across two pages", async () => {
+  const f = fixture();
+  const names = ["test-guardrail-project", "dbs-customer-service-api", "lite-llm-test", "test-prompt-injection", "dbs-custom-test"];
+  const projects = names.map(name => ({ id: crypto.randomUUID(), name }));
+  const packageId = crypto.randomUUID();
+  const scannerIds = Array.from({ length: 4 }, () => crypto.randomUUID());
+  const scanners = Object.fromEntries(scannerIds.map((id, index) => [id, {
+    id, packageId, name: index ? `Mock member ${index}` : "Prompt injection guardrail",
+    source: { type: "internal" }, direction: "request", vendored: true, published: true,
+    config: { type: "custom", input: "redacted" }, availability: { global: true, projectIds: [] },
+    versionMeta: { id: crypto.randomUUID(), name: "2026-05-v2", published: true },
+  }]));
+  f.responses["/scanners?limit=100"] = { projectScanners: { scanners } };
+  f.responses["/scanner-packages?limit=100"] = {
+    items: [{ id: packageId, name: "Prompt injection package", vendored: true, scannerIds, scannerCounts: { custom: 4 } }],
+    rollouts: { accepted: Object.fromEntries(scannerIds.map(id => [id, "2026-05-v2"])) },
+  };
+  f.responses["/projects?limit=100"] = { projects: projects.slice(0, 2), next: "more" };
+  f.responses["/projects?limit=100&cursor=more"] = { projects: projects.slice(2) };
+  for (const { id } of projects) {
+    f.responses[`/projects/${id}`] = { project: { id, name: `mp-${id}`, config: { scanners: [], packages: [{ id: packageId }] } } };
+  }
+  await f.service.importF5Resources(actor);
+  const { state } = await f.service.importF5Resources(actor);
+  const profiles = state.entities.filter(e => e.kind === "Profile");
+  expect(profiles.map(e => ({ id: e.imported?.remoteId, name: e.name }))).toEqual(projects);
+  expect(state.entities).toHaveLength(9);
+  expect(state.entities.filter(e => e.kind === "Guardrail").map(e => e.name)).toEqual(scannerIds.map(id => scanners[id]!.name));
+  expect(profiles.every(profile => profile.refs.length === 0)).toBe(true);
+  expect(profiles.every(e => e.imported?.available && e.imported.f5?.packageBindings[0]?.id === packageId)).toBe(true);
+});
+
+it("archives a missing import for the Approver and preserves it across re-imports", async () => {
+  const f = fixture();
+  const approver: NmgrActor = { ...actor, role: "User Admin" };
+  const first = await f.service.importF5Resources(approver);
+  const id = first.state.entities.find(e => e.kind === "Profile")!.id;
+  const nemo = { request: vi.fn() };
+  const archive = (revision: number) => f.service.command(approver, {
+    type: "action", action: "decommission", id, expectedRevision: revision, requestId: crypto.randomUUID(), reason: "Old import",
+  }, nemo);
+  await expect(archive(first.revision)).rejects.toThrow(/managed in F5/);
+  const catalog = f.responses["/projects?limit=100"];
+  f.responses["/projects?limit=100"] = { projects: [] };
+  const missing = await f.service.importF5Resources(approver);
+  const archived = await archive(missing.revision);
+  expect(archived.state.entities.find(e => e.id === id)).toMatchObject({ status: "DECOMMISSIONED", name: "Real Project" });
+  expect(archived.state.audit.some(entry => entry.entity === id && entry.action.includes("Old import"))).toBe(true);
+  f.responses["/projects?limit=100"] = catalog;
+  const refreshed = await f.service.importF5Resources(approver);
+  expect(refreshed.state.entities.filter(e => e.id === id)).toEqual(archived.state.entities.filter(e => e.id === id));
+  expect(nemo.request).not.toHaveBeenCalled();
+});
+
 it.each(["shape", "cycle", "duplicate", "identity", "versions"])("retains the entire last snapshot when discovery fails: %s", async reason => {
   const f = fixture(); const first = await f.service.importF5Resources(actor);
   if (reason === "shape") f.responses[`/projects/${projectId}`].project.config.scanners = "private-payload";

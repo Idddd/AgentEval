@@ -110,6 +110,32 @@ describe("V2 authoritative workflow", () => {
     expect((await f.service.snapshot(tech)).state.entities[0]?.runs).toHaveLength(1);
   });
 
+  it.each(["empty", "duplicate", "contradiction", "unfinished", "pending", "older", "foreign id"] as const)(
+    "does not replace a failed verdict with %s evidence", async scenario => {
+      const f = fixture();
+      await command(f, user, { type: "create", draft });
+      const doc = (await f.db.readDocument<NmgrDocument>("nmgr:test"))!;
+      const entity = doc.state.entities[0]!;
+      Object.assign(entity, { sourcePending: false, status: "TEST READY", configurationRevision: 2 });
+      await f.db.writeDocument("nmgr:test", doc);
+      const input = { guardrail: draft.id, version: 1, configurationRevision: 2, runId: "newer", dataset: "suite",
+        passed: false, status: "COMPLETED", cases: 1, results: [{ caseId: "a", passed: false }], startedAt: "2026-12-01T10:00:00Z" };
+      expect(await f.service.recordExternalEvaluation(tech, input)).toEqual({ recorded: true });
+      const saved = (await f.db.readDocument<NmgrDocument>("nmgr:test"))!;
+      if (scenario === "pending") saved.jobs[draft.id] = { actor: tech.id, phase: "policy-save", status: "pending", started: input.startedAt };
+      if (scenario === "foreign id") saved.state.entities[0]!.runs[0]!.evidence!.source = "NeMo";
+      await f.db.writeDocument("nmgr:test", saved);
+      const results = scenario === "empty" ? [] : Array.from({ length: scenario === "duplicate" ? 2 : 1 },
+        () => ({ caseId: "a", passed: scenario !== "contradiction" }));
+      const outcome = await f.service.recordExternalEvaluation(tech, {
+        ...input, runId: scenario === "foreign id" ? "newer" : "candidate", results, cases: results.length, passed: true,
+        startedAt: scenario === "older" ? "2026-12-01T09:00:00Z" : "2026-12-01T11:00:00Z",
+        status: scenario === "unfinished" ? "RUNNING" : "COMPLETED",
+      });
+      expect(outcome.recorded).toBe(false);
+      expect(await f.db.readDocument("nmgr:test")).toEqual(saved);
+    });
+
   it("does not record stale or non-Tech Evaluate evidence", async () => {
     const f = fixture();
     await command(f, user, { type: "create", draft });
@@ -206,6 +232,27 @@ describe("V2 authoritative workflow", () => {
 });
 
 describe("Cancel and Decommission lifecycle API", () => {
+  it("archives a failed draft without resuming its failed backend job", async () => {
+    const f = fixture();
+    await command(f, user, { type: "create", draft });
+    const doc = (await f.db.readDocument<NmgrDocument>("nmgr:test"))!;
+    doc.jobs[draft.id] = { purpose: "draft-sync", phase: "sync-policy-save", status: "failed", actor: tech.id, started: new Date().toISOString() };
+    await f.db.writeDocument("nmgr:test", doc);
+    const saved = await command(f, user, { type: "action", id: draft.id, action: "cancel" });
+    expect(saved.state.entities[0]?.status).toBe("CANCELED");
+    expect(saved.jobs[draft.id]?.canResume).toBe(false);
+    await expect(command(f, tech, { type: "reconcile", id: draft.id })).rejects.toThrow(/Archived records/);
+  });
+
+  it.each(["pending", "uncertain", "inflight"] as const)("blocks cancellation for a %s backend operation", async status => {
+    const f = fixture();
+    await command(f, user, { type: "create", draft });
+    const doc = (await f.db.readDocument<NmgrDocument>("nmgr:test"))!;
+    doc.jobs[draft.id] = { purpose: "draft-sync", phase: "sync-policy-save", status: status === "inflight" ? "failed" : status,
+      inflight: status === "inflight", actor: tech.id, started: new Date().toISOString() };
+    await f.db.writeDocument("nmgr:test", doc);
+    await expect(command(f, user, { type: "action", id: draft.id, action: "cancel" })).rejects.toThrow(/pending backend operation/);
+  });
   it("cancels an unsigned local request as User and keeps a terminal audit record", async () => {
     const f = fixture();
     await command(f, user, { type: "create", draft });

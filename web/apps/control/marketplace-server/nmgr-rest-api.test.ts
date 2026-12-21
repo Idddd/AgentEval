@@ -132,6 +132,17 @@ it("lists profiles with server pagination, excludes other units and ignores lega
   expect(await response.json()).toMatchObject({ revision: 4, items: [{ id: "profile-one", kind: "Profile" }], pagination: { page: 1, pageSize: 1, total: 1 } });
   expect(fetcher.mock.calls).toHaveLength(1);
 });
+it("separates unassigned drafts from NeMo and F5 before pagination", async () => {
+  const doc = storage.get(docKey())!;
+  doc.state.entities[0].sourcePending = true;
+  doc.state.entities.push({ ...entity("guard-three"), provider: "F5" });
+  for (const [provider, id] of [["pending", "guard-one"], ["NeMo", "guard-two"], ["F5", "guard-three"]]) {
+    const response = await request(`/guardrails?provider=${provider}&status=DRAFT&pageSize=1`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ items: [{ id }], pagination: { total: 1 } });
+  }
+});
+
 it("searches and sorts deterministically before pagination", async () => {
   const response = await request("/guardrails?q=guard&sort=id&order=desc&pageSize=1");
   expect(await response.json()).toMatchObject({ items: [{ id: "guard-two" }], pagination: { total: 2 } });

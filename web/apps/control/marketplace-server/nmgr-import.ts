@@ -58,7 +58,7 @@ export function mergeNemo(doc: NmgrDocument, actor: NmgrActor, resources: Discov
   for (const resource of resources) {
     const existing = find(resource.kind, resource.remoteId);
     // Managed resources keep their workflow and frozen release evidence.
-    if (existing && !existing.imported) continue;
+    if (existing && (!existing.imported || existing.status === "DECOMMISSIONED")) continue;
     const localId = existing?.id ?? `nemo-${createHash("sha256").update(`${actor.unit}:${resource.kind}:${resource.remoteId}`).digest("hex").slice(0, 24)}`;
     seen.add(localId);
     if (resource.releasedRefs) releasedByProfile.set(localId, resource.releasedRefs);
@@ -69,7 +69,7 @@ export function mergeNemo(doc: NmgrDocument, actor: NmgrActor, resources: Discov
     if (existing) Object.assign(existing, entity); else doc.state.entities.push(entity);
     doc.bindings[`${localId}@1`] = resource.binding;
   }
-  for (const entity of doc.state.entities.filter(e => e.imported && (e.provider ?? "NeMo") === "NeMo" && e.unit === actor.unit)) {
+  for (const entity of doc.state.entities.filter(e => e.imported && e.status !== "DECOMMISSIONED" && (e.provider ?? "NeMo") === "NeMo" && e.unit === actor.unit)) {
     if (!seen.has(entity.id)) {
       entity.imported!.available = false; entity.imported!.checkedAt = timestamp;
       entity.deployed = null; entity.status = "DRAFT";

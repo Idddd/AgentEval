@@ -11,18 +11,26 @@ V3 加载工作区后，F5 导入独立在后台执行；“Refresh backend stat
 | F5 数据 | V3 页面 / 字段 |
 |---|---|
 | Scanner 不属于任何 package | Guardrail 列表和详情，类型为 **Custom Guardrail**；`provider=F5` |
-| ScannerPackage | Guardrail 列表和详情，类型为 **Guardrail Package**；`item.imported.f5.package.members[]` 保存包内 Guardrail 的名称、类型、方向和版本；`scannerIds[]` 保存 ID |
+| ScannerPackage | 以成员 Scanner 作为默认 Guardrail，包 ID 仅供适配器分组 |
 | Scanner 当前版本及历史版本 | `item.imported.f5.currentVersionId`、`versions[]`；显示名称、精确 ID、发布状态、创建时间 |
 | Project | Configure Profiles 列表和详情 |
 | Project 直接 Scanner 引用 | `item.imported.f5.scannerBindings[]`；保留 ID、version、direction、enabled、blocking、mode、force |
-| Project 包引用 | `packageBindings[]` 保留 ID、版本及启用状态；详情中可跳转到已导入的 package，并展示包内 Guardrail |
+| Project 包引用 | `packageBindings[]` 保留 ID、版本及启用状态；仅凭包引用不推断成员已启用 |
 | Project 部署状态 | `item.imported.f5.deploymentStatus` 原样显示；不伪造 Profile 发布版本、审批或运行状态 |
 
-导入项只读，在 F5 修改后重新刷新。已由 Marketplace 管理的记录不覆盖本地业务需求、审批、评测、任务和冻结绑定。旧连接的导入项保留在数据库，但在更换 F5 URL 后隐藏，避免混淆实例。可见资源按当前控制单元及现有 Tech 权限范围返回。V3 Guardrails 的 Provider 与 Type 徽标/筛选会区分 NeMo Policy、F5 Custom Guardrail 和 F5 Guardrail Package；V3 Profiles 显示 NeMo Guardrail 和 F5 Profile（Project）。
+导入项只读，在 F5 修改后重新刷新。已由 Marketplace 管理的记录不覆盖本地业务需求、审批、评测、任务和冻结绑定。旧连接的导入项保留在数据库，但在更换 F5 URL 后隐藏，避免混淆实例。可见资源按当前控制单元及现有 Tech 权限范围返回。Guardrails 统一显示单条规则，Profiles 展示引用。
 
 Project 引用的历史版本不会自动升级。停用、没有读取权限或目录中不存在的 Scanner 引用也保留原始 ID/版本；无法解析时显示提示。`refs` 只提供可见本地记录的跳转，`scannerBindings` 才是源端绑定事实。未提供的字段保持缺省，页面显示 `—`，不生成默认业务数据。
 
-新建受管 Profile 可选择具有受支持方向和精确 UUID 的当前已发布 Scanner；审批时冻结该版本及方向。后续出现新版草稿不会阻断已冻结的历史发布版本；历史版本实际失效或撤销发布时会拒绝继续审批/部署。导入的 Project 本身不进入审批/部署流程，不推断其真实流量是否生效。Package 内的 Scanner 只作为 Package 的成员展示，不作为顶层 Custom Guardrail，也不能被选为受管 Profile 的直接 Guardrail。
+新建受管 Profile 可选择具有受支持方向和精确 UUID 的当前已发布 Scanner；审批时冻结该版本及方向。后续出现新版草稿不会阻断已冻结的历史发布版本；历史版本实际失效或撤销发布时会拒绝继续审批/部署。导入的 Project 本身不进入审批/部署流程，不推断其真实流量是否生效。默认规则需要可解析的版本、已发布且匹配 accepted 的请求方向规则。
+
+## 按项目选择默认规则
+
+本机模拟服务通过 `node scripts/mock-f5.mjs` 启动，监听 127.0.0.1 的 18098 端口，状态保存在 .dsh-run。仅本地模拟部署会写入 deploymentStatus。其他服务默认只读导入预置规则。仅在确认目标实例的项目级选择语义后，将服务端 F5_PROJECT_RULE_SELECTION_URL 设置为对应的 F5_API_URL。切换到其他地址不会继承此权限。
+
+- [Project PATCH](https://docs.aisecurity.f5.com/operations/patch_projects_project.html) 按 UAT 样例增量更新 config.scanners。先独立关联缺少的 Package，按 ID 发送变更项，包含 enabled 和版本名称。关闭必须显式发送 false，未提交项保持原样。回读 projectScanners.configs 时核对版本 UUID、启用范围和阻断设置，发现强制规则或未知启用项时暂停发布。修订版先独立评测，审批后更新原托管项目。
+- 发布前后核对配置。按 [Get guardrails](https://docs.aisecurity.f5.com/operations/get_scanners.html) 使用 project 和 projectScope=enabled 回读启用集合，额外或缺少规则都阻止标记成功。added 展示已添加包的全部成员，不能用于判定全部开启。
+- 在两个隔离的测试项目中，分别选择同一包内规则 1、2 和规则 3。逐项比对启用集合与扫描证据，确定未选的第 4 条不参与任何一次扫描，再确认项目间不互相覆盖。
 
 ## 独立 API 与 Swagger
 

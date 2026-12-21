@@ -24,15 +24,29 @@ function fixture() {
       return { scanner: structuredClone(s) };
     }
     if (resource === "projects") {
+      if (action === "scanner-packages") {
+        projects.get(id!).config.packages.push({ id: path.split("/").pop(), enabled: true });
+        return {};
+      }
+      if (action === "scanners") return { projectScanners: { forcedScanners: {},
+        configs: Object.fromEntries(projects.get(id!).config.scanners.map((r: any) => [r.id, r])) } };
       if (!id && method === "GET") return { projects: structuredClone([...projects.values()]), next: null };
       if (method === "POST") { const id = crypto.randomUUID(); projects.set(id, { id, ...body }); return { id }; }
       const p = projects.get(id!); if (!p) throw new Error("missing project");
-      if (method === "PATCH") Object.assign(p, body);
+      if (method === "PATCH") {
+        for (const r of body.config?.scanners ?? []) {
+          const v = scanners.get(r.id).versionMeta;
+          expect(r.version).toBe(v.name);
+          p.config.scanners = p.config.scanners.filter((old: any) => old.id !== r.id);
+          if (r.enabled) p.config.scanners.push({ ...r, version: v.id, blocking: true, mode: "block" });
+        }
+        if (body.deploymentStatus) p.deploymentStatus = body.deploymentStatus;
+      }
       return { project: structuredClone(p) };
     }
     if (resource === "scans") {
-      const p = projects.get(body.project), ref = p.config.scanners[0];
-      return { id: crypto.randomUUID(), redactedInput: body.input, result: { outcome: body.input.includes("secret") ? "flagged" : "cleared", scannerResults: [{ scannerId: ref.id, scannerVersionMeta: { id: wrongVersion ? "wrong" : ref.version }, scanDirection: body.scanDirection, outcome: body.input.includes("secret") ? "failed" : "passed" }] } };
+      const p = projects.get(body.project), refs = p.config.scanners;
+      return { id: crypto.randomUUID(), redactedInput: body.input, result: { outcome: body.input.includes("secret") ? "flagged" : "cleared", scannerResults: refs.map((ref: { id: string; version: string }) => ({ scannerId: ref.id, scannerVersionMeta: { id: wrongVersion ? "wrong" : ref.version }, scanDirection: body.scanDirection, outcome: body.input.includes("secret") ? "failed" : "passed" })) } };
     }
     throw new Error("undocumented path");
   } };
@@ -52,6 +66,21 @@ async function evaluate(f: ReturnType<typeof fixture>) {
   return f.advance();
 }
 describe("V2 F5 lifecycle", () => {
+  it("reconciles a lost Project PATCH acknowledgement without writing twice", async () => {
+    const f = fixture();
+    const request = f.f5.request.bind(f.f5);
+    let writes = 0;
+    f.f5.request = async (path, method, body) => {
+      const result = await request(path, method, body);
+      if (method === "PATCH" && path.startsWith("/projects/") && ++writes === 1) throw new Error("lost response");
+      return result;
+    };
+    const blocked = await evaluate(f);
+    expect(blocked.jobs[draft.id]).toMatchObject({ phase: "f5-project-bind", status: "uncertain" });
+    await f.cmd(tech, { type: "reconcile", id: draft.id });
+    expect((await f.advance()).jobs[draft.id]?.status).toBe("done");
+    expect(writes).toBe(1);
+  });
   it("releases an F5 Guardrail whose acceptance came from Evaluate without a prior F5 Scanner", async () => {
     const f = fixture();
     await f.cmd(user, { type: "create", draft });
@@ -297,4 +326,74 @@ it("retains a second suite submitted during an F5 remote write and promotes it a
   expect(final.state.entities[0]?.runs.map(run => run.dataset)).toEqual(["second secret", "first secret"]);
   expect(final.evaluationJobs?.[second.acceptedEvaluation!]?.runId).toBe(final.state.entities[0]?.runs[0]?.id);
   expect(final.evaluationJobs?.[first.acceptedEvaluation!]?.runId).toBe(final.state.entities[0]?.runs[1]?.id);
+});
+
+it.each(["exact", "extra", "missing"])("checks enabled defaults across isolated projects (%s)", async scenario => {
+  const f = fixture();
+  f.f5.localPackageMock = true;
+  const packageId = crypto.randomUUID();
+  const ids = Array.from({ length: 4 }, () => crypto.randomUUID());
+  ids.forEach((id, i) => f.scanners.set(id, { id, packageId, name: "Default " + i, direction: "request",
+    availability: { global: true, projectIds: [] }, versionMeta: { id: crypto.randomUUID(), name: "v2", published: true } }));
+  const request = f.f5.request;
+  f.f5.request = async (path, method, body) => {
+    if (path.startsWith("/scanners?project=")) {
+      const params = new URL(path, "http://localhost").searchParams;
+      expect(params.get("projectScope")).toBe("enabled");
+      const project = f.projects.get(params.get("project")!);
+      const items = project.config.scanners;
+      if (project.deploymentStatus === "deployed") {
+        if (scenario === "extra") return { items: [...items, { id: ids[3] }] };
+        if (scenario === "missing") return { items: items.slice(1) };
+      }
+      return { items };
+    }
+    if (path.startsWith("/scanners?")) return { items: [{ id: packageId, name: "Preset", scannerIds: ids }],
+      packagedScanners: Object.fromEntries(f.scanners) };
+    if (path.startsWith("/scanner-packages?")) return { items: [{ id: packageId, name: "Preset", scannerIds: ids }],
+      rollouts: { accepted: Object.fromEntries(ids.map(id => [id, "v2"])) } };
+    return request(path, method, body);
+  };
+  const catalog = await f.service.importF5Resources(tech);
+  for (const [id, subset] of [["profile-a", ids.slice(0, 2)], ["profile-b", ids.slice(2, 3)]] as const) {
+    const refs = subset.map(remote => catalog.state.entities.find(e => e.imported?.remoteId === remote)!.id);
+    await f.cmd(user, { type: "create", draft: { ...draft, id, name: id, kind: "Profile", refs } });
+    await f.cmd(user, { type: "action", id, action: "request-evaluation" });
+    await f.cmd(tech, { type: "evaluate", id, dataset: "acceptance", cases: [
+      { input: "secret", expected: "block", phase: "input" }, { input: "hello", expected: "allow", phase: "input" }] });
+    expect((await f.advance(id)).jobs[id]?.status).toBe("done");
+    await f.cmd(user, { type: "action", id, action: "request" });
+    await f.cmd(approver, { type: "action", id, action: "approve" });
+    await f.cmd(tech, { type: "action", id, action: "deploy" });
+    const final = await f.advance(id);
+    const status = final.state.entities.find(e => e.id === id)?.status;
+    if (scenario !== "exact") {
+      expect(status).toBe("SIGNED OFF");
+      expect(final.jobs[id]?.status).not.toBe("done");
+      return;
+    }
+    expect(status).toBe("DEPLOYED");
+  }
+  const deployed = [...f.projects.values()].filter(project => project.deploymentStatus === "deployed");
+  for (const project of deployed) expect(project.config.packages).toEqual([{ id: packageId, enabled: true }]);
+  expect(deployed.map(project => project.config.scanners.map((m: any) => m.id)))
+    .toEqual([ids.slice(0, 2), ids.slice(2, 3)]);
+  const [a, b] = deployed;
+  const before = structuredClone(b);
+  const id = "profile-a";
+  const refs = [ids[0], ids[2]].map(remote => catalog.state.entities.find(e => e.imported?.remoteId === remote)!.id);
+  await f.cmd(user, { type: "revise", draft: { ...draft, id, name: id, kind: "Profile", refs } });
+  await f.cmd(user, { type: "action", id, action: "request-evaluation" });
+  await f.cmd(tech, { type: "evaluate", id, dataset: "revision", cases: [
+    { input: "secret", expected: "block", phase: "input" }, { input: "hello", expected: "allow", phase: "input" }] });
+  expect((await f.advance(id)).jobs[id]?.status).toBe("done");
+  expect(a.config.scanners.map((r: any) => r.id)).toEqual(ids.slice(0, 2));
+  await f.cmd(user, { type: "action", id, action: "request" });
+  await f.cmd(approver, { type: "action", id, action: "approve" });
+  await f.cmd(tech, { type: "action", id, action: "deploy" });
+  expect((await f.advance(id)).jobs[id]?.status).toBe("done");
+  expect(a.config.scanners.map((r: any) => r.id)).toEqual([ids[0], ids[2]]);
+  expect(b).toEqual(before);
+  expect(f.calls.filter(call => call.method === "PATCH" && call.path === "/projects/" + a.id).at(-1)?.body.config)
+    .toEqual({ scanners: [{ id: ids[1], enabled: false, version: "v2" }, { id: ids[2], enabled: true, version: "v2" }] });
 });

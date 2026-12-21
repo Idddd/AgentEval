@@ -35,7 +35,7 @@ function seededDocument(): NmgrDocument {
   };
 }
 
-type FixtureOptions = { fail?: boolean; customCases?: boolean };
+type FixtureOptions = { fail?: boolean; customCases?: boolean; omitCustom?: boolean; cyclic?: boolean };
 function fixture(options: FixtureOptions = {}) {
   let doc: NmgrDocument | undefined = seededDocument();
   let draftRevision = 4;
@@ -61,7 +61,9 @@ function fixture(options: FixtureOptions = {}) {
     { caseId: "c3", name: "Allow greeting", policyId: "remote-secret", expectedDecision: "allow", actualDecision: "allow", passed: true, latencyMs: 50, matchedRuleIds: [], phase: "input" },
     { caseId: "c4", name: "Allow ordinary banking question", policyId: "remote-secret", expectedDecision: "allow", actualDecision: "allow", passed: true, latencyMs: 60, matchedRuleIds: [], phase: "input" },
   ];
-  const runView = (run: any) => ({ ...run, results: evidence() });
+  const runView = (run: any) => ({ ...run, results: options.cyclic ? [] : [
+    ...evidence(), ...(options.omitCustom ? [] : run.customIds.map((caseId: string) => ({ caseId, passed: true }))),
+  ] });
   const remote: NmgrRemote = { async request(path, method = "GET", body) {
     calls.push({ path, method, ...(body !== undefined ? { body: structuredClone(body) } : {}) });
     if (path === "/guardrails/remote-profile/test-cases" && method === "GET") return { items: [...testCases.values()].map(item => structuredClone(item)), count: testCases.size };
@@ -81,14 +83,14 @@ function fixture(options: FixtureOptions = {}) {
     if (path === "/guardrails/remote-profile/test-runs" && method === "POST") {
       const id = `run-${++runNumber}`;
       const run = { id, guardrailId: "remote-profile", sourceDraftRevision: draftRevision, subject: "draft", status: failing ? "failed" : "passed", metrics: { complianceRate: failing ? 75 : 100, falsePositiveRate: failing ? 25 : 0, p95LatencyMs: 206 }, failureReason: failing ? "One or more cases failed" : null };
-      runs.set(id, run);
+      runs.set(id, { ...run, customIds: [...testCases.keys()] });
       return structuredClone(run);
     }
     const casesRoute = path.match(/^\/test-runs\/([^/?]+)\/cases\?/);
     if (casesRoute) {
       const run = runs.get(casesRoute[1]!);
       if (!run) throw new StoreError(404, "Run not found.");
-      return { items: evidence(), nextCursor: null };
+      return { items: evidence(), nextCursor: options.cyclic ? "repeat" : null };
     }
     const runRoute = path.match(/^\/test-runs\/([^/?]+)$/);
     if (runRoute) {
@@ -154,6 +156,24 @@ describe("Profile evaluation backend workflow", () => {
     expect(rerun.status).toBe("TEST PASSED");
     expect(rerun.runs).toHaveLength(2);
     expect(rerun.runs[0]?.passed).toBe(true);
+  });
+
+  it("rejects a provider pass when the uploaded case was never evaluated", async () => {
+    const f = fixture({ omitCustom: true });
+    await f.command(tech, { type: "evaluate", id: "profile-one", dataset: "custom.json",
+      cases: [{ input: "hello", expected: "allow", phase: "input" }] });
+    const profile = (await f.advance()).state.entities.find(item => item.id === "profile-one")!;
+    expect(profile.status).toBe("TEST FAILED");
+    expect(profile.runs[0]?.evidence?.failureReason).toMatch(/missing/i);
+    expect(f.testCases.size).toBe(0);
+  });
+
+  it("stops on a repeating evidence cursor before recording a partial pass", async () => {
+    const f = fixture({ cyclic: true });
+    await f.command(tech, { type: "evaluate", id: "profile-one", dataset: "suite" });
+    const complete = await f.advance();
+    expect(complete.state.entities.find(item => item.id === "profile-one")?.status).not.toBe("TEST PASSED");
+    expect(f.calls.filter(call => call.path.includes("/cases?"))).toHaveLength(2);
   });
 
   it("attaches uploaded cases to the real draft run, then removes them and refreshes the draft revision", async () => {

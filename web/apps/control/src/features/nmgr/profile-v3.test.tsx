@@ -74,7 +74,7 @@ describe("V3 Profile user workflow", () => {
     fireEvent.click(screen.getByRole("button", { name: "Request Evaluation" }));
     const sheet = screen.getByRole("dialog", { name: "Request Profile Evaluation" });
     expect(within(sheet).getByText("Review the current revision before confirming this action.")).toBeTruthy();
-    expect(within(sheet).getByText("Target 1.0 · Base None")).toBeTruthy();
+    expect(within(sheet).getByText("Target v1.0")).toBeTruthy();
     expect(within(sheet).getByText("PII protection")).toBeTruthy();
     fireEvent.click(within(sheet).getByRole("button", { name: "Send to Tech" }));
     await waitFor(() => expect(onRequestEvaluation).toHaveBeenCalledTimes(1));
@@ -151,11 +151,11 @@ describe("V3 Profile Evaluation Tech workbench", () => {
     rerender(<ProfileEvaluationWorkbench items={[ready, draft]} state={state} role="IT Admin" selectedId="profile-one" busy={false} onSelect={onSelect} onRunEvaluation={onRunEvaluation} onReconcile={vi.fn(async () => true)} onOpenGuardrail={vi.fn()} />);
     const side = screen.getByRole("dialog", { name: "Profile Evaluation details" });
     expect(within(side).getByText("Active Ver.: None · 2 Guardrails Set")).toBeTruthy();
-    expect(within(side).getByRole("button", { name: "← Back to Profile Evaluation" })).toBeTruthy();
+    expect(within(side).getByRole("button", { name: "← Back to Profiles" })).toBeTruthy();
     fireEvent.click(within(side).getByRole("button", { name: "Run Evaluation" }));
     let sheet = screen.getByRole("dialog", { name: "Evaluate Profile" });
     expect((within(sheet).getByLabelText("Dataset") as HTMLSelectElement).value).toBe("suite");
-    expect(within(sheet).getByText("Target 1.0 · Base None")).toBeTruthy();
+    expect(within(sheet).getByText("Target v1.0")).toBeTruthy();
     fireEvent.click(within(sheet).getByRole("button", { name: "Run Evaluation" }));
     await waitFor(() => expect(onRunEvaluation).toHaveBeenCalledTimes(1));
     expect(onRunEvaluation.mock.calls[0]?.[0].id).toBe("profile-one");

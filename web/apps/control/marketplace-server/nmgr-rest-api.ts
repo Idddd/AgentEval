@@ -1,10 +1,11 @@
+import { canonicalLocation } from "../src/features/nmgr/locations";
 import { z } from "zod";
 import { StoreError } from "./marketplace-db";
 import { diagnosticResponse } from "./diagnostics";
 import { matchRestRoute, noQuery } from "./nmgr-rest-contract";
 import type { modeCommandSchema } from "./nmgr-dashboard-mode";
 import type { NmgrService } from "./nmgr";
-import { profilesUsingGuardrail, isTerminalStatus, type Entity } from "../src/features/nmgr/model";
+import { profilesUsingGuardrail, isTerminalStatus, providerFilterValue, type Entity } from "../src/features/nmgr/model";
 import { addRequestMetadata } from "./nmgr-request-context";
 
 type Snapshot = Awaited<ReturnType<NmgrService["snapshot"]>> & { accessMode?: string };
@@ -47,8 +48,8 @@ function compare(a: string, b: string) { return a < b ? -1 : a > b ? 1 : 0; }
 function filterEntities(items: Entity[], query: any) {
   const dataLabel = (value: string) => ({ Personal: "Personal data", Financial: "Financial data", "No Sensitive Data": "No sensitive data" }[value] ?? value);
   const facetMatch = (actual: string, expected: string | undefined) => !expected || actual === expected || actual === "ALL";
-  return items.filter(e => (!query.kind || e.kind === query.kind) && (!query.status || e.status === query.status) && (!query.provider || !e.sourcePending && e.provider === query.provider) && (!query.unit || e.unit === query.unit) &&
-      facetMatch(e.attributes.bu, query.bu) && facetMatch(e.location, query.location) && facetMatch(e.attributes.agent, query.agent) && facetMatch(dataLabel(e.attributes.data), query.data) &&
+  return items.filter(e => (!query.kind || e.kind === query.kind) && (!query.status || e.status === query.status) && (!query.provider || providerFilterValue(e) === query.provider) && (!query.unit || e.unit === query.unit) &&
+      facetMatch(e.attributes.bu, query.bu) && facetMatch(e.location, query.location && canonicalLocation(query.location)) && facetMatch(e.attributes.agent, query.agent) && facetMatch(dataLabel(e.attributes.data), query.data) &&
       (!query.q || `${e.name} ${e.id} ${e.description} ${e.imported?.remoteId ?? ""}`.toLowerCase().includes(query.q.toLowerCase())))
     .sort((a, b) => (compare(String(a[query.sort as "id" | "name" | "updated"]), String(b[query.sort as "id" | "name" | "updated"])) || compare(a.id, b.id)) * (query.order === "asc" ? 1 : -1));
 }

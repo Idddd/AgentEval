@@ -1,7 +1,8 @@
+import { isDeepStrictEqual } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { evaluationResults } from "./nmgr-evaluation-results";
-import { addEntity, editEntity, reviseEntity, transition, isTerminalStatus, type Entity, type State, type Role, type EvaluationCase, type ProfileEvaluationReport } from "../src/features/nmgr/model";
+import { addEntity, editEntity, reviseEntity, transition, isTerminalStatus, retirementBlockers, retirementWait, type Entity, type State, type Role, type EvaluationCase, type ProfileEvaluationReport } from "../src/features/nmgr/model";
 import { commandSchema, caseSchema } from "./nmgr-contract";
 import { StoreError } from "./marketplace-db";
 import { DeploymentError, reportFailure } from "./diagnostics";
@@ -18,7 +19,7 @@ import { parseNemoPolicy } from "../src/features/nmgr/nemo-policy";
 import { buildProfileEvaluationReport, normalizeEvaluationCase } from "./profile-evaluation-report";
 
 export type NmgrActor = { id: string; name: string; role: Role; unit: string };
-type PolicyBinding = { policyId: string; policyVersion: string; enabledRuleIds: string[]; enabledRails: string[]; f5?: F5ScannerRef };
+type PolicyBinding = { members?: F5ScannerRef[]; policyId: string; policyVersion: string; enabledRuleIds: string[]; enabledRails: string[]; f5?: F5ScannerRef };
 export type NmgrBinding = { draftSyncedAt?: string; f5?: F5Binding; policyId?: string; revision?: number; publishedVersion?: string; ruleIds?: string[]; rails?: string[]; guardrailId?: string; draftRevision?: number; version?: string; publishedRefs?: Record<string, PolicyBinding>; released?: boolean };
 type ProfileEvaluationCaseInput = { input: string; expected: "allow" | "block"; phase: "input" | "output" };
 export type NmgrJob = { reviewRevision?: number; evaluationId?: string; traceId?: string; leaseUntil?: number; canCorrect?: boolean; canResume?: boolean; purpose?: "draft-sync" | "profile-evaluation"; expectedRevision?: number; profileEvaluationToken?: string; profileEvaluationCaseIds?: string[]; profileEvaluationCases?: ProfileEvaluationCaseInput[]; f5?: F5Work; actor: string; phase: string; status: "pending" | "failed" | "uncertain" | "done"; started: string; inflight?: boolean; message?: string; runId?: string; dataset?: string; definition?: any; profile?: any };
@@ -34,6 +35,15 @@ export interface NmgrPersistence {
   writeDocument(id: string, value: unknown): Promise<void>;
 }
 export interface NmgrRemote { request(path: string, method?: string, body?: unknown): Promise<any> }
+export function blocksEvaluation(job?: Pick<NmgrJob, "status" | "inflight" | "purpose">): boolean {
+  return !!job && (job.status === "pending" || job.status === "uncertain" || !!job.inflight ||
+    job.purpose === "draft-sync" && job.status !== "done");
+}
+
+function validCaseIds(rows: { caseId: string }[]): boolean {
+  const ids = rows.map(row => row.caseId.trim());
+  return ids.length > 0 && ids.every(id => id && id !== "unknown-case") && new Set(ids).size === ids.length;
+}
 function fail(status: number, message: string): never { throw new StoreError(status, message); }
 const now = () => new Date().toISOString();
 const empty = (): NmgrDocument => ({ revision: 0, state: { entities: [], audit: [] }, requests: {}, jobs: {}, bindings: {}, authors: {}, requestors: {} });
@@ -115,11 +125,12 @@ export class NmgrService {
   }
   private view(doc: NmgrDocument, actor: NmgrActor, submission?: string) {
     const entities = doc.state.entities.filter(e => scope(e, actor) && (!e.imported || e.provider !== "F5" || e.sourceInstanceId === this.f5?.sourceId)).map(e => ({ ...e, location: normalizeLocation(e.location) })), ids = new Set(entities.map(e => e.id));
+    const archived = new Set(entities.filter(e => isTerminalStatus(e.status)).map(e => e.id));
     const entries = Object.entries(doc.acceptance ?? {}).filter(([id]) => ids.has(id));
     const evaluationJobs = Object.fromEntries(entries.flatMap(([id, list]) => list.map(entry => [entry.id, acceptanceView(entry, id, doc.jobs[id], actor)] as const)));
     const accepted = submission && entries.flatMap(([, list]) => list).find(entry => entry.submissions.includes(submission));
     return { ...(entries.length ? { evaluationJobs } : {}), ...(accepted ? { acceptedEvaluation: accepted.id } : {}), revision: doc.revision, actor, ...(this.sourceErrors ? { sourceErrors: this.sourceErrors } : {}), sources: this.f5 ? ["NeMo", "F5"] : ["NeMo"], state: { entities, audit: doc.state.audit.filter(a => ids.has(a.entity)) },
-      jobs: Object.fromEntries(Object.entries(doc.jobs).filter(([id]) => ids.has(id)).map(([id, job]) => [id, { ...job, canResume: job.purpose === "draft-sync" ? actor.role === "IT Admin" || actor.role === "User" && doc.authors[id] === actor.id : actor.role === "IT Admin" && job.actor === actor.id, reviewRevision: undefined, definition: undefined, profile: undefined, f5: undefined, leaseUntil: undefined, profileEvaluationToken: undefined, profileEvaluationCaseIds: undefined, profileEvaluationCases: undefined }])),
+      jobs: Object.fromEntries(Object.entries(doc.jobs).filter(([id]) => ids.has(id)).map(([id, job]) => [id, { ...job, canResume: !archived.has(id) && (job.purpose === "draft-sync" ? actor.role === "IT Admin" || actor.role === "User" && doc.authors[id] === actor.id : actor.role === "IT Admin" && job.actor === actor.id), reviewRevision: undefined, definition: undefined, profile: undefined, f5: undefined, leaseUntil: undefined, profileEvaluationToken: undefined, profileEvaluationCaseIds: undefined, profileEvaluationCases: undefined }])),
       bindings: Object.fromEntries(Object.entries(doc.bindings).filter(([key]) => ids.has(key.split("@")[0]!))) };
   }
   async snapshot(actor: NmgrActor) { return this.db.exclusive(async () => this.view(await this.load(), actor)); }
@@ -188,11 +199,13 @@ export class NmgrService {
         if (cmd.expectedRevision < minimum || cmd.expectedRevision > doc.revision)
           throw new DeploymentError("workspace", "workspace_revision_changed", "This record changed or the supplied revision is newer than the workspace. Refresh the record and review before retrying.", [], 409);
       }
-      if (e?.imported) fail(403, `This resource is managed in ${e.provider ?? "NeMo"}. Refresh to import its latest changes.`);
+      const archiveMissingImport = e?.imported?.available === false && cmd.type === "action" && cmd.action === "decommission";
+      if (e?.imported && !archiveMissingImport) fail(403, `This resource is managed in ${e.provider ?? "NeMo"}. Refresh to import its latest changes.`);
       const job = doc.jobs[id];
       const terminalAction = cmd.type === "action" && (cmd.action === "cancel" || cmd.action === "decommission");
       let syncAfterSave = false;
       if (cmd.type === "advance" || cmd.type === "reconcile") {
+        if (isTerminalStatus(e!.status)) fail(409, "Archived records cannot resume backend operations.");
         if (!job || (job.purpose === "draft-sync" ? actor.role !== "IT Admin" && (actor.role !== "User" || doc.authors[id] !== actor.id) : actor.role !== "IT Admin" || job.actor !== actor.id)) fail(403, "Only the author or Tech can recover draft sync; other operations require the initiating Tech account.");
         if (job.status === "done") fail(409, "Operation is already complete.");
         if (cmd.type === "advance" && (job.inflight || job.status === "uncertain")) fail(409, "Remote outcome is uncertain. Reconcile before retrying.");
@@ -219,7 +232,7 @@ export class NmgrService {
         const correcting = job?.purpose === "draft-sync" && job.status === "failed" && job.canCorrect && !job.inflight && (cmd.type === "edit" || cmd.type === "action" && cmd.action === "implement");
         const canQueue = cmd.type === "evaluate" && job?.status === "pending" && (job.purpose === "draft-sync" || !!job.dataset);
         const blockedJob = job && (job.status === "pending" || job.status === "uncertain" || job.inflight || (job.purpose === "draft-sync" || job.purpose === "profile-evaluation") && job.status !== "done");
-        if (!canQueue && !correcting && blockedJob && !(terminalAction && job && !job.inflight && job.status === "failed")) fail(409, "Finish or reconcile the pending backend operation first.");
+        if (terminalAction ? retirementWait(job) : !canQueue && !correcting && blockedJob) fail(409, "Finish or reconcile the pending backend operation first.");
         if (cmd.type !== "evaluate" && job && job.status !== "done" && doc.acceptance?.[id]) {
           for (const entry of doc.acceptance[id]!) {
             if (entry.runId || entry.failure) continue;
@@ -241,7 +254,7 @@ export class NmgrService {
             const guard = doc.state.entities.find(g => g.id === ref)!;
             if (guard.sourcePending || (guard.provider ?? "NeMo") !== provider) fail(422, "Profile bindings must use the same Tech-assigned source provider.");
           }
-          const item: Entity = { ...cmd.draft, provider, sourcePending, ...(provider === "F5" ? { sourceInstanceId: this.f5!.sourceId } : {}), unit: actor.unit, custodian: actor.name, approver: cmd.draft.approver?.trim() || "Control Unit Approver", status: "DRAFT", version: 1, configurationRevision: 0, deployed: null, updated: now(), policies: [], deployedRefs: [], runs: [], mode: "Normal" };
+          const item: Entity = { ...cmd.draft, location: normalizeLocation(cmd.draft.location), provider, sourcePending, ...(provider === "F5" ? { sourceInstanceId: this.f5!.sourceId } : {}), unit: actor.unit, custodian: actor.name, approver: cmd.draft.approver?.trim() || "Control Unit Approver", status: "DRAFT", version: 1, configurationRevision: 0, deployed: null, updated: now(), policies: [], deployedRefs: [], runs: [], mode: "Normal" };
           this.changeUnit(doc, actor.unit, state => cmd.type === "create" ? addEntity(state, item, actor.role) : cmd.type === "edit" ? editEntity(state, item, actor.role) : reviseEntity(state, item, actor.role, actor.name), item.provider);
           doc.authors[id] = actor.id;
           delete doc.jobs[id];
@@ -258,8 +271,8 @@ export class NmgrService {
               if (!this.f5) fail(503, "F5 is not configured. Restore the F5 connection before evaluating this Profile.");
               if (!cases) fail(422, "F5 Profile evaluation requires uploaded custom cases; F5 does not expose a native Profile acceptance suite.");
               const bindings = this.profileBindings(doc, e!);
-              const refs = bindings.map(binding => binding.f5).filter((ref): ref is NonNullable<typeof ref> => !!ref);
-              if (refs.length !== e!.refs.length) fail(409, "F5 Profile Scanner bindings are incomplete. Refresh the Guardrail versions and retry.");
+              const refs = bindings.flatMap(binding => binding.members ?? (binding.f5 ? [binding.f5] : []));
+              if (bindings.some(b => !b.members?.length && !b.f5) || new Set(refs.map(r => r.id)).size !== refs.length) fail(409, "F5 Profile Scanner bindings are incomplete. Refresh the Guardrail versions and retry.");
               const directions = new Set<"input" | "output">();
               for (const ref of refs) {
                 if (ref.direction === "request" || ref.direction === "both") directions.add("input");
@@ -270,9 +283,9 @@ export class NmgrService {
                 fail(422, "Include a blocking F5 Profile acceptance case for every configured direction.");
               const binding = doc.bindings[keyFor(e!)] ?? (doc.bindings[keyFor(e!)] = {});
               binding.f5 = { ...binding.f5, sourceId: this.f5.sourceId };
-              const guardrails = e!.refs.map((ref, index) => ({
-                guardrailId: ref, name: doc.state.entities.find(item => item.id === ref)?.name ?? ref, scannerId: refs[index]!.id,
-              }));
+              const guardrails = e!.refs.flatMap((ref, index) => (bindings[index]!.members ?? [bindings[index]!.f5!]).map(scanner => ({
+                guardrailId: ref, name: doc.state.entities.find(item => item.id === ref)?.name ?? ref, scannerId: scanner.id,
+              })));
               doc.jobs[id] = {
                 actor: actor.id, phase: "f5-project-create", status: "pending", started: now(), dataset: cmd.dataset, purpose: "profile-evaluation", evaluationId: randomUUID(),
                 f5: { name: e!.name, friendlyId: f5ProjectFriendlyId(e!), refs, cases, results: [], accessIndex: 0, guardrails },
@@ -327,10 +340,9 @@ export class NmgrService {
             if (cmd.action === "decommission" && actor.role !== "User Admin") fail(403, "Only a Control Unit Approver can decommission a signed-off or deployed record.");
             if (isTerminalStatus(e!.status)) fail(409, "This record is already canceled or decommissioned.");
             if (cmd.action === "cancel" && !["DRAFT", "TEST READY", "TEST FAILED", "TEST PASSED", "SIGNOFF REQUESTED"].includes(e!.status)) fail(409, "Cancel is only available before sign-off. Use Decommission after sign-off.");
-            if (cmd.action === "decommission" && !["SIGNED OFF", "DEPLOYED"].includes(e!.status)) fail(409, "Decommission is only available after sign-off. Use Cancel before sign-off.");
+            if (cmd.action === "decommission" && !archiveMissingImport && !["SIGNED OFF", "DEPLOYED"].includes(e!.status)) fail(409, "Decommission is only available after sign-off. Use Cancel before sign-off.");
             if (cmd.action === "decommission" && e!.kind === "Guardrail") {
-              const users = doc.state.entities.filter(profile => profile.kind === "Profile" && !isTerminalStatus(profile.status) &&
-                (profile.refs.includes(id) || profile.deployed !== null && profile.deployedRefs.includes(id)));
+              const users = retirementBlockers(doc.state, id);
               if (users.length) fail(409, `This Guardrail is still referenced by active Profile(s): ${users.map(profile => profile.name).join(", ")}. Remove those references before decommissioning.`);
             }
           }
@@ -369,8 +381,15 @@ export class NmgrService {
               }
             } else {
               const bindings = this.profileBindings(doc, e!, true);
+              const previous = doc.bindings[`${id}@${e!.version - 1}`];
+              // Evaluate revisions in isolation. Only an approved release updates the original project.
+              if (e!.provider === "F5" && previous?.released && previous.f5?.projectId && previous.f5.managedIds) {
+                const evaluated = doc.bindings[keyFor(e!)]!.f5!;
+                if (!evaluated.projectId) throw new StoreError(409, "Missing F5 evaluation project.");
+                doc.bindings[keyFor(e!)]!.f5 = { ...previous.f5, evaluationProjectId: evaluated.projectId };
+              }
               doc.bindings[keyFor(e!)] = { ...doc.bindings[keyFor(e!)], publishedRefs: Object.fromEntries(e!.refs.map((ref, i) => [ref, bindings[i]!])) };
-              doc.jobs[id] = e!.provider === "F5" ? { actor: actor.id, phase: "f5-project-create", status: "pending", started: now(), f5: { name: e!.name, friendlyId: f5ProjectFriendlyId(e!), refs: bindings.map(b => b.f5!), cases: [], results: [], accessIndex: 0 } }
+              doc.jobs[id] = e!.provider === "F5" ? { actor: actor.id, phase: "f5-project-create", status: "pending", started: now(), f5: { name: e!.name, friendlyId: f5ProjectFriendlyId(e!), refs: bindings.flatMap(b => b.members ?? [b.f5!]), cases: [], results: [], accessIndex: 0 } }
                 : { actor: actor.id, phase: doc.bindings[keyFor(e!)]?.guardrailId ? "profile-check" : "profile-create", status: "pending", started: now(), profile: this.profileDraft(e!, bindings) };
             }
             this.audit(doc, e!, actor, "release requested");
@@ -502,12 +521,28 @@ export class NmgrService {
     const saved = doc.bindings[keyFor(e)]?.publishedRefs;
     return { ...doc.state, entities: entities.map(g => {
       if (!g.imported || g.kind !== "Guardrail" || !e.refs.includes(g.id)) return g;
+      if (g.imported.f5?.package) {
+        const frozen = saved?.[g.id]?.members;
+        const members = this.packageMembers(g);
+        if (!frozen || frozen.length !== members.length ||
+            members.some(m => !isDeepStrictEqual(m, frozen.find(ref => ref.id === m.id))))
+          fail(409, "F5 package membership or versions changed. Evaluate again.");
+        return g;
+      }
       const ref = saved?.[g.id]?.f5;
       const version = g.imported.f5?.versions.find(v => v.id === ref?.version);
-      if (!ref || g.sourceInstanceId !== this.f5?.sourceId || !g.imported.available || g.imported.remoteId !== ref.id || !version?.published || version.direction && version.direction !== ref.direction)
+      if (!ref || (g.imported.f5?.packageId ?? undefined) !== ref.packageId || g.sourceInstanceId !== this.f5?.sourceId || !g.imported.available || g.imported.remoteId !== ref.id || !version?.published || version.direction && version.direction !== ref.direction)
         fail(409, "The frozen F5 Scanner version is unavailable, unpublished or changed. Refresh and review the Profile bindings.");
       return { ...g, deployed: g.version };
     }) };
+  }
+  private packageMembers(g: Entity): F5ScannerRef[] {
+    const info = g.imported?.f5;
+    if (!this.f5?.localPackageMock || !g.imported?.available || !g.imported.bindable ||
+        g.sourceInstanceId !== this.f5.sourceId || !info?.package?.members.length ||
+        info.versions.length !== info.package.members.length) fail(409, "F5 package versions unavailable.");
+    return info.package.members.map((m, i) => ({ id: m.id, version: info.versions[i]!.id,
+      packageId: g.imported!.remoteId, direction: "request", enabled: true, blocking: true, mode: "block" }));
   }
   private profileBindings(doc: NmgrDocument, e: Entity, pinned = false): PolicyBinding[] {
     // Re-run mandatory/jurisdiction and released-reference validation at release.
@@ -518,18 +553,22 @@ export class NmgrService {
     if (pinned) {
       const saved = doc.bindings[keyFor(e)]?.publishedRefs;
       if (!saved || e.refs.some(id => !saved[id]?.policyVersion)) fail(409, "Approved policy versions are missing. Create a new revision and request approval again.");
-      if (e.provider === "F5" && (doc.bindings[keyFor(e)]?.f5?.sourceId !== this.f5!.sourceId || e.refs.some(id => !saved[id]?.f5))) fail(409, "F5 source instance changed or approved Scanner versions are missing.");
+      if (e.provider === "F5" && (doc.bindings[keyFor(e)]?.f5?.sourceId !== this.f5!.sourceId || e.refs.some(id => !saved[id]?.f5 && !saved[id]?.members?.length))) fail(409, "F5 source instance changed or approved Scanner versions are missing.");
       return e.refs.map(id => saved[id]!);
     }
     return e.refs.map<PolicyBinding>(id => {
       const guardrail = doc.state.entities.find(g => g.id === id)!;
       const binding = doc.bindings[`${id}@${guardrail.deployed}`];
       if (e.provider === "F5") {
+        if (guardrail.imported?.f5?.package) {
+          const members = this.packageMembers(guardrail);
+          return { policyId: guardrail.imported.remoteId, policyVersion: members.map(m => m.version).join(","), members, enabledRails: [], enabledRuleIds: [] };
+        }
         if (!binding?.released || !binding.f5?.scannerId || !binding.f5.versionId || binding.f5.sourceId !== this.f5!.sourceId) fail(409, "Referenced Guardrails require a published version in this F5 source instance.");
         const version = guardrail.revisions?.[guardrail.deployed!] ?? guardrail;
         const direction = guardrail.imported ? guardrail.imported.f5?.direction : version.config?.direction;
         if (guardrail.imported && (!guardrail.imported.available || !guardrail.imported.bindable) || direction !== "request" && direction !== "response" && direction !== "both") fail(409, "Referenced F5 Scanner requires an available published version and supported direction.");
-        return { policyId: binding.f5.scannerId, policyVersion: binding.f5.versionId, enabledRuleIds: [], enabledRails: [], f5: { id: binding.f5.scannerId, version: binding.f5.versionId, direction, enabled: true as const, blocking: true as const, mode: "block" as const } };
+        return { policyId: binding.f5.scannerId, policyVersion: binding.f5.versionId, enabledRuleIds: [], enabledRails: [], f5: { ...(binding.f5.packageId ? { packageId: binding.f5.packageId } : {}), id: binding.f5.scannerId, version: binding.f5.versionId, direction, enabled: true as const, blocking: true as const, mode: "block" as const } };
       }
       if (!binding?.policyId || !binding.publishedVersion || !binding.released) fail(409, "Referenced Guardrails must have a published NeMo version.");
       if (!binding.ruleIds?.length || !binding.rails?.length) fail(409, "Published policy rules and directions are missing. Evaluate and publish a new revision.");
@@ -691,7 +730,12 @@ export class NmgrService {
       const inline: EvaluationCase[] = Array.isArray(run.results) ? run.results.map(normalizeEvaluationCase) : [];
       const cases = inline.length ? inline : await this.caseResults(request, job.runId!);
       const providerStatus = String(run.status);
-      const passed = providerStatus === "passed" && cases.length > 0 && cases.every(item => item.passed);
+      const uploaded = job.profileEvaluationCaseIds ?? [];
+      const observed = new Set(cases.map(item => item.caseId));
+      const covered = new Set(uploaded).size === (job.profileEvaluationCases?.length ?? 0) &&
+        uploaded.every(id => observed.has(id));
+      const complete = covered && validCaseIds(cases) && (run.total == null || run.total === cases.length);
+      const passed = providerStatus === "passed" && complete && cases.every(item => item.passed);
       const guardrails = e.refs.map(ref => {
         const guardrail = doc.state.entities.find(candidate => candidate.id === ref);
         const published = guardrail?.deployed === null || guardrail?.deployed === undefined ? undefined : doc.bindings[`${ref}@${guardrail.deployed}`];
@@ -703,7 +747,9 @@ export class NmgrService {
       e.runs = [{
         id: job.runId!, version: e.version, configurationRevision: e.configurationRevision ?? 0, base: e.deployed,
         dataset: job.dataset ?? "Profile acceptance suite", datasetSource, passed, start: job.started, end: now(), cases: cases.length, tester: "IT Admin",
-        evidence: { source: "NeMo", status: providerStatus, results: cases, failureReason: failureReason ?? (passed ? null : "One or more Profile acceptance cases did not pass.") },
+        evidence: { source: "NeMo", status: providerStatus, results: cases, failureReason: !complete
+          ? "Profile results are missing, duplicated or incomplete. Check the uploaded cases and rerun."
+          : failureReason ?? (passed ? null : "One or more Profile acceptance cases did not pass.") },
         report,
       }, ...e.runs.filter(candidate => candidate.id !== job.runId)];
       e.status = passed ? "TEST PASSED" : "TEST FAILED";
@@ -722,20 +768,27 @@ export class NmgrService {
   // case list as a second, paginated call and project it onto the evidence shape.
   private async caseResults(request: NmgrRemote["request"], runId: string): Promise<EvaluationCase[]> {
     const results: EvaluationCase[] = [];
+    const seen = new Set<string>();
     let cursor: string | undefined;
     for (let page = 0; page < 50; page++) {
       const query = `limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
       const body = await request(`/test-runs/${encodeURIComponent(runId)}/cases?${query}`);
-      for (const item of body?.items ?? []) results.push(normalizeEvaluationCase(item));
-      cursor = typeof body?.nextCursor === "string" && body.nextCursor ? body.nextCursor : undefined;
-      if (!cursor) break;
+      // The first lookup can return only run metadata. Let the caller diagnose missing results
+      // with the original run status. A missing continuation must never return the partial list.
+      if (page === 0 && body?.items === undefined) return [];
+      if (!Array.isArray(body?.items)) fail(409, "Provider case page is missing results.");
+      for (const item of body.items) results.push(normalizeEvaluationCase(item));
+      if (body.nextCursor == null || body.nextCursor === "") return results;
+      if (typeof body.nextCursor !== "string" || seen.has(body.nextCursor)) fail(409, "Invalid or repeated provider case cursor.");
+      cursor = body.nextCursor;
+      seen.add(body.nextCursor);
     }
-    return results;
+    fail(409, "Provider case pagination exceeded 50 pages. Review the full report before retrying.");
   }
   private recordRun(e: Entity, job: NmgrJob, run: any) {
     const results = evaluationResults(run, job.phase);
     const complete = !job.definition || job.definition.tests.length === results.length && job.definition.tests.every((t: any) => results.some(r => r.caseId === t.id));
-    const passed = run.status === "passed" && complete && results.length > 0 && results.every(r => r.passed);
+    const passed = run.status === "passed" && complete && validCaseIds(results) && results.every(r => r.passed);
     e.runs = [{ id: run.id, version: e.version, configurationRevision: e.configurationRevision ?? 0, base: e.deployed, dataset: job.dataset ?? `NeMo ${job.phase}`, passed, start: job.started, end: now(), cases: results.length, tester: "IT Admin", evidence: { source: "NeMo", status: run.status, results, failureReason: run.failureReason ?? null } }, ...e.runs.filter(r => r.id !== run.id)];
   }
   async recordExternalEvaluation(actor: NmgrActor, input: {
@@ -751,7 +804,18 @@ export class NmgrService {
       if (!e) return { recorded: false, reason: "missing" };
       if ((e.configurationRevision ?? 0) !== input.configurationRevision) return { recorded: false, reason: "configuration_changed" };
       if (!["TEST READY", "TEST FAILED", "TEST PASSED"].includes(e.status)) return { recorded: false, reason: "status" };
-      if (e.runs.some(run => run.id === input.runId)) return { recorded: true };
+      const existing = e.runs.find(run => run.id === input.runId);
+      if (existing) return existing.evidence?.source === "Evaluate" && existing.version === input.version &&
+        existing.configurationRevision === input.configurationRevision ? { recorded: true } : { recorded: false, reason: "run_conflict" };
+      // The upstream read happened outside this lock. Recheck the current workspace before applying it.
+      if (e.sourcePending || blocksEvaluation(doc.jobs[e.id])) return { recorded: false, reason: "pending" };
+      if (input.status !== "COMPLETED" || input.cases !== input.results.length || !validCaseIds(input.results) ||
+          input.passed !== input.results.every(row => row.passed === true)) return { recorded: false, reason: "inconsistent_report" };
+      const started = Date.parse(input.startedAt ?? "");
+      if (input.startedAt !== undefined && !Number.isFinite(started)) return { recorded: false, reason: "inconsistent_report" };
+      if (e.runs.some(run => run.evidence?.source === "Evaluate" && run.version === input.version &&
+        run.configurationRevision === input.configurationRevision && (!Number.isFinite(started) || Date.parse(run.start) > started)))
+        return { recorded: false, reason: "superseded" };
       const passed = input.passed;
       e.runs = [{
         id: input.runId,
