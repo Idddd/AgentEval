@@ -35,7 +35,7 @@ export function f5Configuration(env: NodeJS.ProcessEnv): F5Configuration | undef
 }
 export function createF5Client(config: F5Configuration, fetcher: typeof fetch = fetch): F5Remote {
   return { projectRuleSelection: config.projectRuleSelection === true, localPackageMock: new URL(config.base).origin === "http://127.0.0.1:18098", sourceId: config.sourceId, adminIds: config.adminIds, async request(path, method = "GET", body) {
-    if (!/^\/(scanners|scanner-packages|projects|scans)(?:\/|\?|$)/.test(path) || /[\\#]/.test(path) || path.includes("..")) throw new StoreError(422, "Invalid F5 resource path.");
+    if (!(method === "GET" && path.startsWith("/ui/scanners?")) && !/^\/(scanners|scanner-packages|projects|scans)(?:\/|\?|$)/.test(path) || /[\\#]/.test(path) || path.includes("..")) throw new StoreError(422, "Invalid F5 resource path.");
     const requestId = randomUUID(), started = Date.now();
     const metadata = { requestId, sourceId: config.sourceId, method, path: path.split("?")[0] };
     logF5("f5_request_started", metadata);

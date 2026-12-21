@@ -52,7 +52,7 @@ async function read(remote: F5Remote, endpoint: string) {
     throw new DeploymentError("f5", "f5_import_failed", `F5 import GET ${endpoint.split("?")[0]} failed. Existing records were retained. Check network, permissions and backend compatibility.`, undefined, 502, error);
   }
 }
-async function catalog(remote: F5Remote, collection: "scanners" | "projects" | "scanner-packages") {
+async function catalog(remote: F5Remote, collection: "scanners" | "projects" | "scanner-packages", vendorProject?: string) {
   const key = collection === "scanner-packages" ? "packages" : collection;
   const schema = z.object({ projectScanners: projectInventory.optional(), scanners: z.array(row).optional(), projects: z.array(row).optional(),
     packages: z.array(row).optional(), items: z.array(row).optional(),
@@ -61,7 +61,9 @@ async function catalog(remote: F5Remote, collection: "scanners" | "projects" | "
   const ids = new Set<string>(), cursors = new Set<string>();
   let cursor: string | undefined;
   for (let page = 0; page < 1000; page++) {
-    const endpoint = `/${collection}?limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
+    const base = vendorProject === undefined ? `/${collection}?limit=100`
+      : `/ui/scanners?addedToProjectId=${encodeURIComponent(vendorProject)}&source=vendor&vendor=true&includePackagedScanners=true&limit=100`;
+    const endpoint = `${base}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
     const value = parse(schema, await read(remote, endpoint), endpoint);
     const named = value[key];
     let items = named ?? value.items;
@@ -90,18 +92,37 @@ export async function discoverF5(remote: F5Remote): Promise<Resource[]> {
   const [scanners, projects, packages] = await Promise.all([
     catalog(remote, "scanners"), catalog(remote, "projects"), catalog(remote, "scanner-packages"),
   ]);
-  for (const entry of scanners) {
+  const vendorRows: typeof scanners = [];
+  const vendorProjects = new Set<string>();
+  let index = 0;
+  await Promise.all(Array.from({ length: Math.min(4, projects.length) }, async () => {
+    while (index < projects.length) {
+      const projectId = projects[index++]!.item.id;
+      try {
+        const rows = await catalog(remote, "scanners", projectId);
+        if (rows.length) vendorProjects.add(projectId);
+        vendorRows.push(...rows);
+      } catch (error) {
+        if (!(error instanceof DeploymentError) || !["f5_http_403", "f5_http_404"].includes(error.code)) throw error;
+        logF5("f5_vendor_catalog_unavailable", { sourceId: remote.sourceId, code: error.code });
+        break;
+      }
+    }
+  }));
+  for (const entry of [...scanners, ...vendorRows]) {
     if (!Array.isArray(entry.item.scannerIds)) continue;
     const existing = packages.find(p => p.item.id === entry.item.id);
     if (!existing) packages.push(entry);
     else {
-      existing.item = { ...entry.item, ...existing.item };
+      existing.item = { ...existing.item, ...entry.item,
+        scannerIds: [...new Set([...(Array.isArray(existing.item.scannerIds) ? existing.item.scannerIds : []), ...entry.item.scannerIds])],
+        packagedScanners: { ...(existing.item.packagedScanners ?? {}), ...(entry.item.packagedScanners ?? {}) } };
       existing.accepted = { ...entry.accepted, ...existing.accepted };
     }
   }
   const packageDetails = await Promise.all(packages.map(async ({ item, accepted, fromItems }) => {
     // The F5 catalog API includes package descriptors and accepted versions in its list response.
-    if ((fromItems || item.name) && Array.isArray(item.scannerIds)) {
+    if ((fromItems || item.name) && Array.isArray(item.scannerIds) && item.scannerIds.length) {
       return { package: parse(packageSummary, item, "/scanner-packages"), scanners: item.scannerIds.flatMap(memberId => {
         const member = scanner.safeParse((item.packagedScanners as Record<string, unknown> | undefined)?.[memberId]);
         return member.success && member.data.id === memberId ? [member.data] : [];
@@ -118,7 +139,7 @@ export async function discoverF5(remote: F5Remote): Promise<Resource[]> {
     for (const member of detail.package.scannerIds) packageMembers.add(member);
   }
   const tasks = [
-    ...scanners.filter(({ item }) => !Array.isArray(item.scannerIds) && !packageMembers.has(item.id)).map(({ item }) => ({ ...item, kind: "Guardrail" as const })),
+    ...scanners.filter(({ item }) => !packages.some(pkg => pkg.item.id === item.id) && !packageMembers.has(item.id)).map(({ item }) => ({ ...item, kind: "Guardrail" as const })),
     ...scanners.filter(({ item }) => packageMembers.has(item.id)).map(({ item }) => ({ ...item, kind: "PackageMember" as const })),
     ...projects.map(({ item }) => ({ ...item, kind: "Profile" as const })),
   ];
@@ -167,6 +188,25 @@ export async function discoverF5(remote: F5Remote): Promise<Resource[]> {
         const name = candidates.find(value => value && !/^mp-[0-9a-f-]{36}$/i.test(value)) ?? candidates[0];
         if (!name) throw invalid(endpoint, "Project name missing");
         inventories[index] = wrapper.projectScanners?.scanners;
+        if (vendorProjects.has(task.id)) {
+          const path = endpoint + "/scanners";
+          try {
+            const schema = z.object({ projectScanners: projectInventory.extend({
+              configs: z.record(id, scannerRef).optional(),
+            }) });
+            const data = parse(schema, await read(remote, path), path).projectScanners;
+            inventories[index] = { ...inventories[index], ...data.scanners };
+            if (data.configs) {
+              const active = Object.entries(data.configs).map(([key, config]) => {
+                if (config.id !== key) throw invalid(path, "Project scanner identity mismatch");
+                return config;
+              });
+              detail.config.scanners = [...active, ...detail.config.scanners.filter(r => r.enabled === false && !data.configs?.[r.id])];
+            }
+          } catch (error) {
+            if (!(error instanceof DeploymentError) || !["f5_http_403", "f5_http_404"].includes(error.code)) throw error;
+          }
+        }
         result[index] = { kind: task.kind, id: detail.id, name, description: detail.description ?? "—", bindable: false,
           info: { ...(detail.deploymentStatus !== undefined ? { deploymentStatus: detail.deploymentStatus } : {}),
             ...(detail.updatedAt && Number.isFinite(Date.parse(detail.updatedAt)) ? { modifiedAt: detail.updatedAt } : {}),
@@ -176,6 +216,19 @@ export async function discoverF5(remote: F5Remote): Promise<Resource[]> {
     }
   }));
   const resources = result.filter(Boolean);
+  for (const detail of packageDetails) {
+    const missing = detail.package.scannerIds.filter(id => !detail.scanners.some(m => m.id === id)
+      && !namedMembers.has(id) && !inventories.some(map => scanner.safeParse(map?.[id]).success));
+    if (!missing.length) continue;
+    const endpoint = `/scanner-packages/${encodeURIComponent(detail.package.id)}`;
+    try {
+      const extra = parse(packageDetail, await read(remote, endpoint), endpoint);
+      if (extra.package.id !== detail.package.id) throw invalid(endpoint, "Package identity mismatch");
+      detail.scanners.push(...extra.scanners.filter(member => missing.includes(member.id)));
+    } catch (error) {
+      if (!(error instanceof DeploymentError) || !["f5_http_403", "f5_http_404"].includes(error.code)) throw error;
+    }
+  }
   packageDetails.forEach(detail => {
     const pkg = detail.package;
     const memberIds = [...new Set([...pkg.scannerIds, ...detail.scanners.map(member => member.id)])];
@@ -189,7 +242,10 @@ export async function discoverF5(remote: F5Remote): Promise<Resource[]> {
         ?? membersFromProjects.find(scanner => scanner.versionMeta.name === accepted)
         ?? membersFromProjects[0]
         ?? namedMembers.get(memberId);
-      if (!member) continue;
+      if (!member) {
+        logF5("f5_package_member_unresolved", { sourceId: remote.sourceId, count: 1 });
+        continue;
+      }
       if (member.packageId && member.packageId !== pkg.id || resources.some(r => r.kind === "Guardrail" && r.id === memberId))
         throw invalid("/scanner-packages", "Ambiguous Guardrail membership");
       const current = member.versionMeta;
@@ -200,7 +256,8 @@ export async function discoverF5(remote: F5Remote): Promise<Resource[]> {
         info: { packageId: pkg.id, currentVersionId: current.id,
           ...(member.direction ? { direction: member.direction } : {}),
           ...(member.config?.type ? { configType: member.config.type } : {}),
-          versions: [current], scannerBindings: [], packageBindings: [] },
+          versions: [current, ...membersFromProjects.filter((m, i, all) => m.versionMeta.id !== current.id &&
+            all.findIndex(other => other.versionMeta.id === m.versionMeta.id) === i).map(m => m.versionMeta)], scannerBindings: [], packageBindings: [] },
         binding: { f5: { sourceId: remote.sourceId, packageId: pkg.id, scannerId: memberId,
           scannerName: member.name, versionId: current.id }, released: current.published },
       });
@@ -234,13 +291,14 @@ export function mergeF5(doc: NmgrDocument, actor: NmgrActor, sourceId: string, r
     if (existing && (!existing.imported || isTerminalStatus(existing.status))) continue;
     const localId = existing?.id ?? `f5-${createHash("sha256").update(`${sourceId}:${actor.unit}:${resource.kind}:${resource.id}`).digest("hex").slice(0, 24)}`;
     seen.add(localId);
-    const released = resource.kind === "Guardrail" && !resource.info.package && !!resource.binding.released;
+    const released = resource.kind === "Profile" ? resource.info.deploymentStatus?.toLowerCase() === "deployed"
+      : !resource.info.package && !!resource.binding.released;
     const entity: Entity = { id: localId, kind: resource.kind, name: resource.name, description: resource.description, provider: "F5", sourceInstanceId: sourceId, unit: actor.unit,
       location: "ALL", custodian: "—", approver: "—", mandatory: false, status: released ? "DEPLOYED" : "DRAFT", version: 1, deployed: released ? 1 : null,
       updated: timestamp, policies: [], refs: [], deployedRefs: [], attributes: { bu: "", agent: "", data: "" }, runs: [], mode: "Normal", threshold: 0,
-      imported: { remoteId: resource.id, available: true, ...(released ? { publishedVersion: resource.info.currentVersionId! } : {}), bindable: resource.bindable, checkedAt: timestamp, policyBindings: [], f5: resource.info } };
+      imported: { remoteId: resource.id, available: true, ...(released && resource.kind === "Guardrail" ? { publishedVersion: resource.info.currentVersionId! } : {}), bindable: resource.bindable, checkedAt: timestamp, policyBindings: [], f5: resource.info } };
     if (existing) Object.assign(existing, entity); else doc.state.entities.push(entity);
-    doc.bindings[`${localId}@1`] = resource.binding;
+    doc.bindings[`${localId}@1`] = { ...resource.binding, released };
   }
   for (const entity of doc.state.entities.filter(e => e.imported && !isTerminalStatus(e.status) && e.provider === "F5" && e.sourceInstanceId === sourceId && e.unit === actor.unit)) {
     if (!seen.has(entity.id)) {
@@ -255,5 +313,6 @@ export function mergeF5(doc: NmgrDocument, actor: NmgrActor, sourceId: string, r
         const target = find("Guardrail", remoteId);
         return target && target.unit === actor.unit && !isTerminalStatus(target.status) && target.imported?.available !== false ? [target.id] : [];
       }))];
+      if (entity.deployed !== null) entity.deployedRefs = [...entity.refs];
   }
 }

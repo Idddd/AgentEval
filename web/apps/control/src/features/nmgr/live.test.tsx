@@ -183,7 +183,7 @@ it("shows real F5 versions and exact disabled Project bindings with read-only dr
   window.history.replaceState(null, "", "/v3/guardrails#Profile/repository/external-project");
   serveWorkspace([scanner, project]); render(<NmgrMode />);
   const table = await screen.findByRole("table", { name: "Guardrails in this Profile", hidden: true });
-  expect(within(table).getByText("v1-id")).toBeTruthy(); expect(within(table).getAllByText("No")).toHaveLength(2);
+  expect(within(table).getByText("Version One").getAttribute("title")).toBe("v1-id"); expect(within(table).getAllByText("No")).toHaveLength(2);
   expect(screen.queryByText("NeMo Policy bindings (draft)")).toBeNull();
   expect(screen.getByText(/Imported from F5/)).toBeTruthy();
   fireEvent.click(within(table).getByRole("button", { name: "external-scanner" }));

@@ -95,6 +95,7 @@ it("exposes an independent F5 import endpoint with scoped counts and a Swagger-v
     if (String(url).includes("/account/identity")) return fetcher(url, init);
     expect(init?.method).toBe("GET");
     if (String(url).endsWith("/scanners?limit=100")) return Response.json({ scanners: [{ id: "scanner-real" }] });
+    if (String(url).includes("/ui/scanners?")) return Response.json({ items: [] });
     if (String(url).endsWith("/projects?limit=100")) return Response.json({ projects: [{ id: "project-real" }] });
     if (String(url).endsWith("/scanner-packages?limit=100")) return Response.json({ packages: [], next: null });
     if (String(url).endsWith("/scanners/scanner-real")) return Response.json({ scanner: { id: "scanner-real", name: "External Scanner", direction: "request", versionMeta: { id: "version-real", name: "v1", published: false } } });

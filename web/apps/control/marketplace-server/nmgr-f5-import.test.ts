@@ -1,3 +1,4 @@
+import { catalogStatus } from "../src/features/nmgr/status-label";
 import { expect, it, vi } from "vitest";
 import { NmgrService, type NmgrDocument, type NmgrActor } from "./nmgr";
 import { assertOpenApiSchema } from "./test-utils/openapi";
@@ -20,7 +21,9 @@ function fixture() {
     [`/projects/${projectId}`]: { project: { id: projectId, name: "Real Project", deploymentStatus: "draft", config: { scanners: [{ id: scannerId, version: olderId, direction: "response", enabled: false, blocking: false, mode: "monitor", force: false }, { id: "unavailable-scanner", version: "latest", direction: "both", enabled: true }], packages: [{ id: "package-a", version: "latest" }], providers: [{ apiKey: "NEVER_PERSIST" }] } } },
     "/scanner-packages?limit=100": { packages: [], next: null },
   };
-  const remote = { sourceId: "source-a", adminIds: [], request: vi.fn(async (path: string) => { if (!responses[path]) throw Error("Unexpected path"); return structuredClone(responses[path]); }) };
+  const remote = { sourceId: "source-a", adminIds: [], request: vi.fn(async (path: string) => { if (!responses[path] && path.startsWith("/ui/scanners?")) return { items: [] };
+    if (!responses[path] && path.startsWith("/scanner-packages/")) throw new DeploymentError("f5", "f5_http_404", "Missing package", undefined, 404);
+    if (!responses[path]) throw Error("Unexpected path"); return structuredClone(responses[path]); }) };
   return { db, remote, responses, service: new NmgrService(db, "test", remote) };
 }
 async function passManagedProfile(f: ReturnType<typeof fixture>, id: string) {
@@ -248,4 +251,37 @@ it("keeps actionable HTTP failures and safe validation logs with the last succes
     expect(logs).toContain("f5_import_failed"); expect(logs).toContain("project.config.scanners"); expect(logs).toContain("errorReference");
     expect(logs).not.toContain("SECRET_DATA"); expect(logs).not.toContain("NEVER_PERSIST");
   } finally { info.mockRestore(); }
+});
+
+it("resolves UAT defaults through vendor expansion and keeps enabled rules separate from package membership", async () => {
+  const f = fixture();
+  const pkg = "019e89f5-ffd0-770a-a890-42531d548ce0";
+  const card = "019e89f5-ffd0-770a-a890-4260084363ff";
+  const email = "019e89f5-ffd0-770a-a890-42545d393d67";
+  const version = "019fac40-3c6e-70f6-94d7-d0bc68752821";
+  const summary = { id: pkg, name: "PII Spanish (Spain) package", vendored: true };
+  const rule = { id: card, packageId: pkg, name: "Spanish credit card number guardrail", direction: "request",
+    versionMeta: { id: version, name: "2026-06", published: true } };
+  f.responses["/scanner-packages?limit=100"] = { items: [summary] };
+  const path = `/ui/scanners?addedToProjectId=${projectId}&source=vendor&vendor=true&includePackagedScanners=true&limit=100`;
+  f.responses[path] = { items: [], next: "second" };
+  f.responses[path + "&cursor=second"] = { items: [{ ...summary, scannerIds: [card, email] }],
+    packagedScanners: { [card]: rule, [email]: { ...rule, id: email, name: "Spanish email address guardrail",
+      versionMeta: { ...rule.versionMeta, id: "019fac40-3c80-7037-ab8c-4f4a47035295" } } },
+    rollouts: { accepted: { [card]: "2026-06", [email]: "2026-06" } } };
+  const project = f.responses[`/projects/${projectId}`].project;
+  project.config.scanners = [];
+  const configs = { [card]: { id: card, version, enabled: true, blocking: true, mode: "block" } };
+  f.responses[`/projects/${projectId}/scanners`] = { projectScanners: { configs, scanners: { [card]: rule }, forcedScanners: {} } };
+  const view = await f.service.importF5Resources(actor);
+  const gr = view.state.entities.find(e => e.name === rule.name)!;
+  expect(gr.imported?.f5?.versions[0]?.name).toBe("2026-06");
+  expect(view.state.entities.filter(e => e.kind === "Guardrail")).toHaveLength(3);
+  const profile = view.state.entities.find(e => e.kind === "Profile")!;
+  expect(profile.refs).toEqual([gr.id]);
+  expect(catalogStatus(profile)).toBe("Configured");
+  project.deploymentStatus = "deployed";
+  const updated = await f.service.importF5Resources(actor);
+  expect(updated.state.entities.find(e => e.id === profile.id)).toMatchObject({ status: "DEPLOYED", deployedRefs: [gr.id] });
+  assertOpenApiSchema("Workspace", updated);
 });

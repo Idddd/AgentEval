@@ -6,7 +6,7 @@ import { canonicalLocation, locationLabel, marketplaceLocations } from "./locati
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { DeploymentQueues } from "./deployment-queues";
 import { studioStatuses } from "./studio";
-import { statusLabel } from "./status-label";
+import { catalogStatus, statusLabel } from "./status-label";
 import { isTerminalStatus, providerFilterValue, terminalStatuses, type Entity, type Kind, type Role } from "./model";
 import type { View } from "./shell";
 
@@ -44,7 +44,7 @@ function locationOf(item: Entity) {
 
 function statusOf(item: Entity) {
   if (isTerminalStatus(item.status) || !item.imported) return item.status;
-  return item.imported.available ? item.status : "Missing from source";
+  return item.imported.available ? catalogStatus(item) : "Missing from source";
 }
 
 export function LiveRecordList({ items, kind, view, role, onOpen, onCreate, renderStatus, renderBackend,
@@ -83,6 +83,7 @@ export function LiveRecordList({ items, kind, view, role, onOpen, onCreate, rend
   const start = (current - 1) * pageSize;
   const statuses = archived ? terminalStatuses : studioStatuses;
   const statusChoices: Array<[string, string]> = statuses.filter(value => !taskMode || (role === "User Admin" ? value === "SIGNOFF REQUESTED" : ["DRAFT", "TEST READY", "TEST FAILED", "SIGNED OFF"].includes(value) || group.some(item => statusOf(item) === value))).map(value => [value, statusLabel(value)]);
+  if (!archived && group.some(item => statusOf(item) === "Configured")) statusChoices.push(["Configured", "Configured"]);
   if (archived && group.some(item => statusOf(item) === "Missing from source")) statusChoices.push(["Missing from source", "Missing from source"]);
   const dirty = !!(search || provider || status || unit || location || filters.date);
   const providerChoices = [["F5", "F5"], ["NeMo", "NeMo"], ...(kind === "Guardrail" && items.some(item => item.sourcePending)

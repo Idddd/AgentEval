@@ -11,7 +11,7 @@ import { LiveCreateSheet } from "./live-create-sheet";
 import { ArrowLeft } from "lucide-react";
 import { LiveDashboard } from "./live-dashboard";
 import { ArchiveAction, RetirementDialog, type Retirement } from "./retirement-dialog";
-import { statusLabel } from "./status-label";
+import { catalogStatus, statusLabel } from "./status-label";
 import "./live-records.css";
 import { LiveRecordList, emptyFilters } from "./live-record-list";
 import { WorkflowSteps } from "./studio";
@@ -597,7 +597,7 @@ function LiveStatus({ item }: { item: Entity }) {
     return <span className="nm-badge warning">Missing from source</span>;
   }
   const tone = ["DEPLOYED", "SIGNED OFF", "TEST PASSED"].includes(item.status) ? "good" : item.status === "TEST FAILED" ? "bad" : item.status === "SIGNOFF REQUESTED" ? "warning" : "";
-  return <span className={`nm-badge ${tone}`}>{statusLabel(item.status)}</span>;
+  return <span className={`nm-badge ${tone}`}>{statusLabel(catalogStatus(item))}</span>;
 }
 
 function BackendObservation({ value }: { value?: ResourceObservation | undefined }) {

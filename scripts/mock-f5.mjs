@@ -168,7 +168,8 @@ if (!packages.has(promptId)) {
       project.config.packages.push({ id: promptId, enabled: project.name !== "lite-llm-test" });
     }
     if (project.name === "dbs-custom-test") {
-      project.config.scanners.push({ id: memberIds[0], version: accepted[memberIds[0]], direction: "request", enabled: true, blocking: true });
+      project.config.packages.push({ id: promptId, enabled: true });
+      project.config.scanners.push({ id: memberIds[0], version: scanners.get(memberIds[0]).versionMeta.id, direction: "request", enabled: true, blocking: true, mode: "block" });
     }
   }
   save();
@@ -177,6 +178,16 @@ for (const [index, id] of memberIds.entries()) {
   const rule = scanners.get(id);
   if (rule?.name === "Mock prompt injection scanner " + (index + 1))
     rule.name = "Mock prompt injection guardrail " + (index + 1);
+}
+// Repair only the old seeded binding that used a label without a package link.
+for (const project of projects.values()) {
+  if (project.name !== "dbs-custom-test") continue;
+  const legacy = project.config.scanners.find(r => r.id === memberIds[0] && r.version === accepted[r.id] && r.enabled);
+  if (!legacy || project.config.packages.some(p => p.id === promptId)) continue;
+  project.config.packages.push({ id: promptId, enabled: true });
+  legacy.version = scanners.get(legacy.id).versionMeta.id;
+  legacy.mode = "block";
+  save();
 }
 // Normalize legacy simulator data on read, without changing any other project.
 for (const { config } of projects.values()) {
@@ -218,11 +229,13 @@ createServer(async (req, res) => {
       const all = source === "vendor" ? groups : source === "custom" ? custom : [...custom, ...groups];
       const start = Number(url.searchParams.get("cursor") ?? 0);
       const end = start + Number(url.searchParams.get("limit") ?? 10);
-      const items = all.slice(start, end);
+      const expanded = source === "vendor" && url.searchParams.get("vendor") === "true" &&
+        url.searchParams.get("includePackagedScanners") === "true";
+      const items = all.slice(start, end).map(item => expanded ? item : { ...item, scannerIds: undefined });
       const ids = items.flatMap(item => item.scannerIds ?? []);
       return json(res, 200, { items, next: end < all.length ? String(end) : null,
         rollouts: { accepted: Object.fromEntries(ids.filter(id => accepted[id]).map(id => [id, accepted[id]])), pending: {} },
-        ...(url.searchParams.get("includePackagedScanners") === "true" ? {
+        ...(expanded ? {
           packagedScanners: Object.fromEntries(ids.filter(id => scanners.has(id)).map(id => [id, viewScanner(scanners.get(id))]))
         } : {}) });
     }
@@ -243,7 +256,7 @@ createServer(async (req, res) => {
       return json(res, 200, { projectScanners: { scanners: Object.fromEntries(rows.slice(start, end)) }, next: end < rows.length ? String(end) : null });
     }
     if (method === "GET" && path === "/scanners")
-      return json(res, 200, { projectScanners: inventory(), next: null });
+      return json(res, 200, { scanners: [...scanners.values()].filter(s => !s.packageId).map(viewScanner), next: null });
     if (method === "POST" && path === "/scanners") {
       const scanner = createScanner(body);
       return json(res, 200, { id: scanner.id, scanner: viewScanner(scanner) });
@@ -273,8 +286,7 @@ createServer(async (req, res) => {
     }
     // ---- projects ----
     if (method === "GET" && path === "/scanner-packages")
-      return json(res, 200, { items: [...packages.values()], rollouts: { accepted, pending: {} },
-        packagedScanners: Object.fromEntries([...scanners].filter(([, s]) => s.packageId).map(([id,s]) => [id,viewScanner(s)])), next: null });
+      return json(res, 200, { items: [...packages.values()].map(({ id, name }) => ({ id, name })), next: null });
     const packageMatch = /^\/scanner-packages\/([0-9a-f-]{36})$/.exec(path);
     if (method === "GET" && packageMatch) {
       const pkg = packages.get(packageMatch[1]);
@@ -324,7 +336,7 @@ createServer(async (req, res) => {
     if (projectMatch) {
       const project = projects.get(projectMatch[1]);
       if (!project) return json(res, 404, { error: { message: "Project not found" } });
-      if (method === "GET") return json(res, 200, { project: viewProject(project), projectScanners: inventory() });
+      if (method === "GET") return json(res, 200, { project: viewProject(project) });
       if (method === "PATCH") {
         const bindings = new Map(project.config.scanners.map(r => [r.id, r]));
         for (const row of body.config?.scanners ?? []) {

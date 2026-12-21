@@ -67,24 +67,23 @@ export function F5CatalogDetails({ item, state, bindings, onOpen }: { item: Enti
   </section>;
   return <section className="nm-f5-info">
     <h3>Guardrails in this Profile</h3>
-    {info.deploymentStatus && <p className="nm-muted">F5 deployment status · {info.deploymentStatus}</p>}
+
     <div className="overflow-x-auto"><table className="nm-table" aria-label="Guardrails in this Profile">
       <thead><tr><th>Guardrail</th><th>Bound version</th><th>Direction</th><th>Enabled</th><th>Blocking</th><th>Mode</th><th>Force</th></tr></thead>
       <tbody>{info.scannerBindings.map((ref, index) => {
-        const target = state.entities.find(e => item.refs.includes(e.id) && e.provider === "F5" && e.sourceInstanceId === item.sourceInstanceId &&
+        const target = state.entities.find(e => e.kind === "Guardrail" && e.unit === item.unit && (e.imported || item.refs.includes(e.id)) && e.provider === "F5" && e.sourceInstanceId === item.sourceInstanceId &&
           (e.imported ? e.imported.remoteId === ref.id && e.imported.available
             : Object.entries(bindings).some(([key, b]) => key.startsWith(`${e.id}@`) && b.f5?.sourceId === item.sourceInstanceId && b.f5?.scannerId === ref.id)));
-        const bound = target?.imported?.f5?.versions.find(version => version.id === ref.version);
+        const bound = target?.imported?.f5?.versions.find(version => version.id === ref.version || version.name === ref.version);
         const owningPackage = state.entities.find(e => item.refs.includes(e.id) && e.sourceInstanceId === item.sourceInstanceId &&
           e.imported?.available && e.imported.f5?.package?.scannerIds.includes(ref.id));
         const member = owningPackage?.imported?.f5?.package?.members.find(scanner => scanner.id === ref.id);
         return <tr key={`${ref.id}:${index}`}>
           <td>{target ? <button className="nm-link" onClick={() => onOpen(target)}>{target.name}</button> :
-            owningPackage ? <><span>{member?.name ?? ref.id}</span><button className="nm-link block" onClick={() => onOpen(owningPackage)}>{owningPackage.name}</button></> :
-              <><span>{ref.id}</span><small className="block nm-muted">Not in imported catalog</small></>}</td>
-          <td>{bound?.name && <span className="block">{bound.name}</span>}{ref.version ?? "—"}
-            {target?.imported && ref.version && !bound && <small className="block nm-muted">Version not in imported catalog</small>}</td>
-          <td>{ref.direction ?? "—"}</td><td>{setting(ref.enabled)}</td><td>{setting(ref.blocking)}</td><td>{ref.mode ?? "—"}</td><td>{setting(ref.force)}</td>
+            owningPackage ? <><span>{member?.name ?? "Name unavailable"}</span><button className="nm-link block" onClick={() => onOpen(owningPackage)}>{owningPackage.name}</button></> :
+              <span className="nm-muted" title={ref.id}>Name unavailable</span>}</td>
+          <td><span title={ref.version}>{bound?.name ?? (ref.version && !/^[a-f0-9-]{36}$/i.test(ref.version) ? ref.version : "—")}</span></td>
+          <td>{ref.direction ?? target?.imported?.f5?.direction ?? "—"}</td><td>{setting(ref.enabled)}</td><td>{setting(ref.blocking)}</td><td>{ref.mode ?? "—"}</td><td>{setting(ref.force)}</td>
         </tr>;
       })}</tbody>
     </table>{!info.scannerBindings.length && <p className="nm-muted">No individual Guardrails reported.</p>}</div>
