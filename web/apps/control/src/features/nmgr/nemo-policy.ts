@@ -1,3 +1,5 @@
+import type { UnifiedConfig } from "../business-demo/evaluation";
+
 // Shared preflight only. NeMo remains authoritative for detector and rule schemas.
 // Explicit editable example, never inserted or synchronized automatically.
 export const NEMO_POLICY_SAMPLE = JSON.stringify({
@@ -35,4 +37,17 @@ export function parseNemoPolicy(content: string, requireTests = false) {
 export function nemoPolicyError(content: string): string | null {
   try { parseNemoPolicy(content); return null; }
   catch (error) { return (error as Error).message; }
+}
+
+// The direction field is hidden in the JSON editor. Use rule stages even
+// for drafts saved before the editor began normalizing the direction.
+export function scannerDirection(config?: UnifiedConfig, provider?: string) {
+  if (provider !== "NeMo" || config?.scannerType !== "custom") return config?.direction;
+  try {
+    const { rules } = parseNemoPolicy(config.content);
+    const stages = new Set(rules.flatMap((rule: { stages?: string[] }) => rule?.stages ?? []));
+    if (stages.has("input")) return stages.has("output") ? "both" : "request";
+    if (stages.has("output")) return "response";
+  } catch { /* The editor reports malformed JSON. Never infer a stage from a hidden field. */ }
+  return undefined;
 }

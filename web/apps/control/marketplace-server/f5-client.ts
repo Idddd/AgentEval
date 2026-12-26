@@ -35,7 +35,9 @@ export function f5Configuration(env: NodeJS.ProcessEnv): F5Configuration | undef
 }
 export function createF5Client(config: F5Configuration, fetcher: typeof fetch = fetch): F5Remote {
   return { projectRuleSelection: config.projectRuleSelection === true, localPackageMock: new URL(config.base).origin === "http://127.0.0.1:18098", sourceId: config.sourceId, adminIds: config.adminIds, async request(path, method = "GET", body) {
-    if (!(method === "GET" && path.startsWith("/ui/scanners?")) && !/^\/(scanners|scanner-packages|projects|scans)(?:\/|\?|$)/.test(path) || /[\\#]/.test(path) || path.includes("..")) throw new StoreError(422, "Invalid F5 resource path.");
+    const catalogRead = method === "GET" && (path.startsWith("/ui/scanners?") ||
+      /^\/ui\/scanners\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/projects(?:\?|$)/i.test(path));
+    if (!catalogRead && !/^\/(scanners|scanner-packages|projects|scans)(?:\/|\?|$)/.test(path) || /[\\#]/.test(path) || path.includes("..")) throw new StoreError(422, "Invalid F5 resource path.");
     const requestId = randomUUID(), started = Date.now();
     const metadata = { requestId, sourceId: config.sourceId, method, path: path.split("?")[0] };
     logF5("f5_request_started", metadata);
@@ -48,9 +50,9 @@ export function createF5Client(config: F5Configuration, fetcher: typeof fetch = 
       catch (error) { throw new DeploymentError("f5", "f5_unreachable", "F5 connection failed or timed out. Check URL, DNS, network and TLS CA. Reconcile before retrying a write.", undefined, 502, error); }
       status = response.status;
       if (!response.ok) throw await upstreamFailure("f5", `f5_http_${response.status}`, `F5 request failed (${response.status}). Check permissions, configuration and backend logs.`, response);
-      if (method === "PATCH" && response.status === 204 && path.startsWith("/projects/")) {
+      if (response.status === 204 && (method === "DELETE" || method === "PATCH" && path.startsWith("/projects/"))) {
         logF5("f5_request_completed", { ...metadata, status, durationMs: Date.now() - started, outcome: "success" });
-        return {}; // The next phase reads back and verifies the Project configuration.
+        return {}; // The caller verifies the change by reading back the resource.
       }
       if (!response.headers.get("content-type")?.includes("application/json")) throw await upstreamFailure("f5", "f5_response_invalid", "F5 returned an incompatible response. Check F5_API_URL, gateway routing and API compatibility.", response);
       let result: unknown;
@@ -88,7 +90,7 @@ export function scanEvidence(raw: any, scannerId: string, version: string, phase
   const match = matches[0];
   if (matches.length !== 1 || match?.scannerVersionMeta?.id !== version || !["passed", "failed"].includes(match.outcome)) throw new StoreError(409, "F5 scan evidence is missing or does not match the exact Scanner version and direction.");
   const actualDecision = match.outcome === "passed" ? "allow" : "block";
-  return { caseId, passed: actualDecision === expected, actualDecision, scannerId, version, scanDirection: direction, scanId: typeof raw.id === "string" ? raw.id : null };
+  return { caseId, passed: actualDecision === expected, expectedDecision: expected, actualDecision, scannerId, version, scanDirection: direction, scanId: typeof raw.id === "string" ? raw.id : null };
 }
 
 /** A successful HTTP response alone does not establish vendor API compatibility. */

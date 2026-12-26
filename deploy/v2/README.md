@@ -1,16 +1,18 @@
-# Marketplace v0.2.28 内网离线包
+# Marketplace V3 内网离线包
 
 复用已有 NeMo 与 PostgreSQL/MariaDB，可选 F5；本包只部署 Marketplace。默认 V3 是带角色切换的演示集成，不要求额外 SSO/账号映射；V2 Mock 独立运行。
 
 ## 内容与导入
 
-`marketplace-v2.tar` 为 Linux amd64 镜像，名字沿用旧交付格式；`manifest.json` 记录实际镜像标签和 ID。`helm/`、`values.uat.yaml`、`UAT-token-config.md` 是配套部署内容，`three-input-configuration.md` 说明掩码共享备用配置。`accounts.json` 只供显式严格身份模式参考，默认不需要。
+`marketplace-v3.tar` 为 Linux amd64 镜像；`manifest.json` 记录实际镜像标签和 ID。`helm/`、`values.uat.yaml`、`UAT-token-config.md` 是配套部署内容，`three-input-configuration.md` 说明掩码共享备用配置。`accounts.json` 只供显式严格身份模式参考，默认不需要。
 
 ```sh
 sha256sum -c SHA256SUMS
-podman load -i marketplace-v2.tar
-podman tag ghcr.io/idddd/tali-ui-demo:0.2.28 你的内网镜像仓库/tali-ui:0.2.28
-podman push 你的内网镜像仓库/tali-ui:0.2.28
+IMAGE=$(jq -r .image manifest.json)
+VERSION=${IMAGE##*:}
+podman load -i marketplace-v3.tar
+podman tag "$IMAGE" 你的内网镜像仓库/tali-ui:${VERSION}
+podman push 你的内网镜像仓库/tali-ui:${VERSION}
 ```
 
 ## 最小连接配置
@@ -20,7 +22,7 @@ podman push 你的内网镜像仓库/tali-ui:0.2.28
 ```yaml
 image:
   repository: 你的内网镜像仓库/tali-ui
-  tag: "0.2.28"
+  # 保留随包提供的 image.tag
 marketplace:
   guardApiUrl: https://你的NeMo域名/api/v1
 ```
@@ -65,4 +67,4 @@ Chart 不创建 PVC；目录、加密文件和密钥需一同保留并允许 Pod
 
 显式 `marketplace.demoRoles: false` 保留严格认证与账号映射模式，并忽略/禁用手动演示配置。旧密码/固定 actor 示例仅用于严格或旧版兼容，不是默认 V3 的前置条件。
 
-F5 部署、真实 API 流程、故障隔离及日志追踪见 [V3 F5 集成说明](../../docs/uat/2026-11-05-f5-integration.md)。F5 配置错误不会阻断 NeMo；F5 远程操作不持有共享数据锁。
+F5 部署、真实 API 流程、故障隔离及日志追踪见 [V3 F5 集成说明](2026-11-05-f5-integration.md)。F5 配置错误不会阻断 NeMo；F5 远程操作不持有共享数据锁。

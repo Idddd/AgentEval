@@ -14,7 +14,7 @@ import { WorkspaceBoundary, WorkspaceFailure } from "@/components/workspace-fall
 
 const NmgrApp = lazy(() => import("@/features/nmgr/app").then((module) => ({ default: module.NmgrApp })));
 
-import { MarketplaceShell } from "@/features/marketplace/shell";
+
 import appCss from "../styles.css?url";
 
 export const Route = createRootRouteWithContext<{
@@ -23,7 +23,8 @@ export const Route = createRootRouteWithContext<{
   component: WorkspaceRoot,
   errorComponent: WorkspaceFailure,
   beforeLoad: ({ location }) => {
-    if (isMockWorkspace(workspaceVersion(location.publicHref)) && location.pathname.replace(/\/$/, "") === "/import") return;
+    if (isMockWorkspace(workspaceVersion(location.publicHref)) && location.pathname.replace(/\/$/, "") === "/import" &&
+        !new URL(location.publicHref, "http://localhost").pathname.startsWith("/v1/")) return;
     const guardrailDetail = location.pathname.match(
       /^\/[^/]+\/governance\/guardrails\/([^/]+)\/?$/,
     );
@@ -76,12 +77,11 @@ function WorkspaceRoot() {
         </div>
       }
     >
-      {isMockWorkspace(version) && pathname.replace(/\/$/, "") === "/import" ? <Outlet /> : version !== "v1" ? (
+      {isMockWorkspace(version) && pathname.replace(/\/$/, "") === "/import" ? <Outlet /> : (
         <WorkspaceBoundary key={version}><Suspense fallback={<div className="p-8" role="status">Loading workspace assets… If loading stalls, reload and check the deployment asset path and cache.</div>}>
           <NmgrApp mock={isMockWorkspace(version)} />
         </Suspense></WorkspaceBoundary>
-      ) : (
-        <MarketplaceShell />
+
       )}
     </ClientOnly>
   );

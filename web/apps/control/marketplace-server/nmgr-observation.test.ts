@@ -69,6 +69,32 @@ it("checks Profile bindings and NeMo released version without overwriting the ap
   expect(await f.service.resourceStatus(actor, "control", f.remote)).toMatchObject({ status: "changed" });
   expect(f.write).not.toHaveBeenCalled();
 });
+it("requires live and both exact readbacks for a released F5 Profile without changing history", async () => {
+  const f = fixture("F5"), entity = f.doc.state.entities[0]!;
+  entity.kind = "Profile";
+  const projectId = crypto.randomUUID();
+  const ref = { id: crypto.randomUUID(), version: crypto.randomUUID(), enabled: true, blocking: true, direction: "request", mode: "block" } as const;
+  f.doc.bindings["control@1"] = { released: true,
+    f5: { sourceId: "f5-instance", projectId, evaluationProjectId: projectId, projectPurpose: "DEPLOYMENT" },
+    publishedRefs: { scanner: { policyId: ref.id, policyVersion: ref.version, enabledRails: [], enabledRuleIds: [], f5: ref } } };
+  const project = { id: projectId, deploymentStatus: "draft", config: { scanners: [ref] } };
+  const forcedScanners: Record<string, unknown> = {};
+  f.f5.request.mockImplementation(async path => {
+    if (path === "/projects/" + projectId) return { project };
+    if (path === "/projects/" + projectId + "/scanners")
+      return { projectScanners: { forcedScanners, configs: { [ref.id]: ref } } };
+    if (path === "/scanners/" + ref.id + "?version=" + ref.version)
+      return { scanner: { id: ref.id, direction: ref.direction, versionMeta: { id: ref.version, published: true } } };
+    throw new Error("Unexpected request");
+  });
+  const status = () => f.service.resourceStatus(actor, "control", f.remote);
+  expect(await status()).toMatchObject({ status: "changed" });
+  project.deploymentStatus = "live";
+  expect(await status()).toMatchObject({ status: "available" });
+  forcedScanners[ref.id] = {};
+  expect(await status()).toMatchObject({ status: "changed" });
+  expect(f.write).not.toHaveBeenCalled();
+});
 it("does not treat malformed responses or unpublished versions as successful publication", async () => {
   const f = fixture("F5"); f.doc.bindings["control@1"]!.released = true;
   expect(await f.service.resourceStatus(actor, "control", f.remote)).toMatchObject({ status: "changed" });

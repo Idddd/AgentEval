@@ -40,22 +40,23 @@ jobs:
           image_tag="sha-${GITHUB_SHA::12}-${GITHUB_RUN_ID}"
           embedded_image_tag="$image_tag"
           storage=browser
-          chart_version="0.2.37-dev.${GITHUB_RUN_NUMBER}"
+          release_tag=""
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then release_tag="$GITHUB_REF_NAME"; fi
+          base_version=$(node scripts/marketplace-version.mjs "$release_tag")
+          chart_version="${base_version}-dev.${GITHUB_RUN_NUMBER}"
           tags=("${image}:${image_tag}")
           if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
             tags+=("${image}:pr-${{ github.event.pull_request.number }}")
           elif [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            [[ "${GITHUB_REF_NAME}" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || exit 1
-            chart_version="${GITHUB_REF_NAME#v}"
+            chart_version="$base_version"
             embedded_image_tag="$chart_version"
-            tags+=("${image}:${chart_version}" "${image}:${GITHUB_REF_NAME}")
           else
             branch="${GITHUB_REF_NAME,,}"
             branch="${branch//\//-}"
             branch="${branch//_/-}"
             tags+=("${image}:${branch}")
             if [[ "${GITHUB_REF_NAME}" == "main" ]]; then
-              chart_version="0.2.37-main.${GITHUB_RUN_NUMBER}"
+              chart_version="${base_version}-main.${GITHUB_RUN_NUMBER}"
               tags+=("${image}:latest")
             fi
           fi
@@ -71,7 +72,21 @@ jobs:
             echo EOF
           } >> "${GITHUB_OUTPUT}"
 
+      - name: Protect published releases
+        if: github.event_name != 'pull_request' && github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          code=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME")
+          case "$code" in
+            404) ;;
+            200) echo "::error::Release $GITHUB_REF_NAME already exists. Use a new version."; exit 1 ;;
+            *) echo "::error::Cannot verify release availability (HTTP $code)."; exit 1 ;;
+          esac
+
       - name: Build and optionally publish image
+        id: build_image
         uses: docker/build-push-action@v7.3.0
         with:
           context: .
@@ -183,8 +198,13 @@ jobs:
           container=""
           helm lint "$chart"
           helm template tali-ui-demo "$chart" > artifacts/mock.yaml
+          if grep -q 'name: MARKETPLACE_EVALUATION_MOCK_AVAILABLE' artifacts/mock.yaml; then
+            echo 'The base chart must keep Mock Evaluation disabled'
+            exit 1
+          fi
+          helm template tali-ui-demo "$chart" -f deploy/values.uat.example.yaml > artifacts/uat-example.yaml
+          grep -A1 'name: MARKETPLACE_EVALUATION_MOCK_AVAILABLE' artifacts/uat-example.yaml | grep -F 'value: "true"'
           if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
-            helm template tali-ui-demo "$chart" -f deploy/values.uat.example.yaml > artifacts/uat-example.yaml
             grep -Fq "image: \"$RELEASE_IMAGE\"" artifacts/mock.yaml
             grep -Fq "image: \"$RELEASE_IMAGE\"" artifacts/uat-example.yaml
           fi
@@ -225,6 +245,14 @@ jobs:
         with:
           name: marketplace-release-${{ steps.image.outputs.chart_version }}
           path: artifacts/
+
+      - name: Promote verified release image
+        if: github.event_name != 'pull_request' && github.ref_type == 'tag'
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          IMAGE_DIGEST: ${{ steps.build_image.outputs.digest }}
+          VERSION: ${{ steps.image.outputs.chart_version }}
+        run: docker buildx imagetools create --tag "${IMAGE}:${VERSION}" --tag "${IMAGE}:v${VERSION}" "${IMAGE}@${IMAGE_DIGEST}"
 
       - name: Publish OCI Helm chart
         if: github.event_name != 'pull_request' && (github.ref_type == 'tag' || github.ref_name == 'main')
@@ -282,18 +310,26 @@ jobs:
           cp artifacts/isolation-test-results.json release/
           cp artifacts/openapi.json release/
           cp "$notes" release/release-validation.md
-          cp docs/marketplace-release.md release/deployment.md
-          cp docs/marketplace-guardrail-evaluation.md release/
-          cp docs/integration-api.md docs/resource-api.md release/
-          cp deploy/v2/UAT-token-config.md release/UAT-Helm-upgrade.md
+          sed -e 's|../deploy/v2/UAT-token-config.md|UAT-Helm-upgrade.md|g' -e 's|../deploy/values.evaluation.example.yaml|values.evaluation.example.yaml|g' docs/marketplace-release.md > release/deployment.md
+          for file in marketplace-guardrail-evaluation.md integration-api.md resource-api.md f5-catalog-import.md evaluation-workspace-p0.zh-CN.md; do
+            sed -e 's|(../deploy/values.evaluation.example.yaml)|(values.evaluation.example.yaml)|g' "docs/$file" > "release/$file"
+          done
+          mkdir -p "offline/${bundle}/uat"
+          cp -R docs/v3-mvp1 "offline/${bundle}/"
+          cp docs/uat/local-nemo.md docs/uat/regex-secret-extended.json "offline/${bundle}/uat/"
+          sed 's|(../../deploy/values.uat.example.yaml)|(../values.uat.yaml)|g' docs/uat/evaluation-mock.zh-CN.md > "offline/${bundle}/uat/evaluation-mock.zh-CN.md"
+          sed 's|../values.evaluation.example.yaml|values.evaluation.example.yaml|g' deploy/v2/UAT-token-config.md > release/UAT-Helm-upgrade.md
+          cp deploy/values.uat.example.yaml release/values.uat.yaml
           mkdir -p "offline/${bundle}/helm"
           tar -xzf "release/tali-ui-demo-${version}.tgz" -C "offline/${bundle}/helm" --strip-components=1
           cp deploy/values.uat.example.yaml "offline/${bundle}/values.uat.yaml"
           cp deploy/values.evaluation.example.yaml "offline/${bundle}/values.evaluation.yaml"
+          cp deploy/values.evaluation.example.yaml "offline/${bundle}/values.evaluation.example.yaml"
           cp deploy/values.evaluation.example.yaml release/values.evaluation.example.yaml
           cp deploy/v2/check-nemo.mjs "offline/${bundle}/"
           cp release/*.md release/openapi.json release/image-digests.json release/isolation-test-results.json "offline/${bundle}/"
-          docker save --output "offline/${bundle}/marketplace-v2.tar" "$image_version"
+          (cd "offline/${bundle}" && zip -q -r "../../release/workspace-v3-${version}-docs.zip" v3-mvp1 uat *.md values*.yaml)
+          docker save --output "offline/${bundle}/marketplace-v3.tar" "$image_version"
           (cd "offline/${bundle}" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
           (cd offline && zip -q -r "../release/${bundle}.zip" "$bundle")
           (cd release && sha256sum "${bundle}.zip" > "${bundle}.zip.sha256")

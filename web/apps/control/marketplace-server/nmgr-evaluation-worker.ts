@@ -10,7 +10,27 @@ const workers = new Map<string, ReturnType<typeof setTimeout>>();
 // every step goes through the same role, revision and provider lease checks.
 export function resumeEvaluations(scope: string, service: NmgrService, actor: NmgrActor, remote: NmgrRemote, snapshot: Snapshot) {
   if (actor.role !== "IT Admin" || !snapshot.evaluationJobs) return;
+  for (const job of Object.values(snapshot.evaluationJobs)) {
+    if (!("external" in job && job.external) || job.status !== "pending" || job.actor !== actor.id) continue;
+    const key = JSON.stringify([scope, actor.id, job.resourceId, job.id]);
+    if (workers.has(key)) continue;
+    const schedule = (delay: number) => {
+      const timer = setTimeout(async () => {
+        try {
+          if (await service.advanceCandidate(actor, job.resourceId, job.id, remote)) schedule(1000);
+        } catch (error) {
+          reportFailure(error, "workspace", "evaluation.candidate", "Could not advance the Evaluation candidate.");
+        } finally {
+          if (workers.get(key) === timer) workers.delete(key);
+        }
+      }, delay);
+      timer.unref();
+      workers.set(key, timer);
+    };
+    schedule(0);
+  }
   const resources = new Set(Object.values(snapshot.evaluationJobs)
+    .filter(task => !("external" in task && task.external))
     .filter(task => task.status === "pending" && (task.actor === actor.id || snapshot.jobs[task.resourceId]?.canResume))
     .map(task => task.resourceId));
   for (const id of resources) {

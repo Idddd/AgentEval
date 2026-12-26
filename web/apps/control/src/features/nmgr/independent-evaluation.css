@@ -8,6 +8,13 @@
 .nm-ie-meta { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
 .nm-ie-meta > div, .nm-ie-controls label, .nm-ie-totals > div { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
 .nm-ie-controls { justify-content: flex-start; }
+.nm-workspace-evaluation .nm-ie-meta { border: 0; padding: 0; }
+.nm-workspace-evaluation .nm-ie-dataset-field { gap: .5rem; }
+.nm-workspace-evaluation .nm-ie-dataset-field > span { color: inherit; font-weight: 500; font-size: inherit; }
+.nm-workspace-evaluation .nm-ie-controls { justify-content: flex-end; }
+.nm-ie-suite { display: grid; gap: .375rem; line-height: 1.5; font-size: .875rem; }
+.nm-ie-suite strong { font-size: 1rem; }
+.nm-ie-suite p { color: var(--muted-foreground); }
 .nm-ie-controls select { max-width: 100%; min-height: 34px; border: 1px solid var(--border); color: var(--foreground); background: var(--background); border-radius: 6px; padding: 4px 8px; }
 .nm-ie-result { display: grid; gap: 12px; border-top: 1px solid var(--border); padding-top: 14px; min-width: 0; }
 .nm-ie-run [role="status"] { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; }

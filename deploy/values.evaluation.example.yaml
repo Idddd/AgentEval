@@ -15,3 +15,8 @@ marketplace:
   # evaluationTokenKey: MARKETPLACE_EVALUATION_TOKEN
   # If configured, the Token is pinned to evaluationUrl. To switch its backend
   # or credentials, change the deployment values and Secret together.
+  # The Runner needs a separate shared secret to POST /api/nmgr/evaluation/v1/scans.
+  # evaluationScanTokenSecret: workspace-scan-runner
+  # evaluationScanTokenKey: MARKETPLACE_EVALUATION_SCAN_TOKEN
+  # Enable only if the NeMo Controller serves the revision-bound draft adapter.
+  # nemoDraftScanPath: /draft-scans

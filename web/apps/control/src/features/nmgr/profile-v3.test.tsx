@@ -2,9 +2,12 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LiveForm } from "./live-form";
-import type { Entity, Run, State } from "./model";
+import { currentProfileEvaluation, type Entity, type Run, type State } from "./model";
+import { ViewResults } from "./view-results";
+import { evaluationRecords } from "./evaluation-records";
 import { ProfileDetail } from "./profile-detail";
 import { ProfileEvaluationWorkbench } from "./profile-evaluation";
+import { WorkflowSteps } from "./studio";
 
 afterEach(() => cleanup());
 
@@ -20,6 +23,7 @@ function entity(id: string, kind: "Guardrail" | "Profile", patch: Partial<Entity
 function stateWith(profile: Entity): State {
   return { entities: [profile, entity("guard-one", "Guardrail", { name: "PII protection" }), entity("guard-two", "Guardrail", { name: "Secret protection" })], audit: [] };
 }
+
 function reportRun(passed: boolean): Run {
   return {
     id: "run-one", version: 1, configurationRevision: 0, base: null, dataset: passed ? "Profile acceptance suite" : "uploaded-cases.json",
@@ -38,6 +42,61 @@ function reportRun(passed: boolean): Run {
 }
 
 describe("V3 Profile user workflow", () => {
+  it("does not promote missing cases, execution errors, stale revisions or legacy failures to a signable report", () => {
+    const run = reportRun(false);
+    const profile = entity("profile-one", "Profile", { status: "TEST PASSED", runs: [run] });
+    expect(currentProfileEvaluation(profile)).toBe(false);
+    run.snapshot = {
+      schemaVersion: 1, targetId: "suite", targetVersion: 1, configRevision: "3:4", evaluator: "Evaluate",
+      candidateId: "candidate", datasets: [], bindings: [], benchmarks: [], matched: 1, mismatches: 1, errors: 0,
+    };
+    expect(currentProfileEvaluation(profile)).toBe(true);
+    expect(currentProfileEvaluation({ ...profile, configurationRevision: 2 })).toBe(false);
+    expect(currentProfileEvaluation({ ...profile, version: 3 })).toBe(false);
+    run.snapshot.errors = 1;
+    expect(currentProfileEvaluation(profile)).toBe(false);
+    run.snapshot.errors = 0;
+    run.evidence!.results.pop();
+    expect(currentProfileEvaluation(profile)).toBe(false);
+    delete run.report;
+    expect(currentProfileEvaluation(profile)).toBe(false);
+  });
+  it("uses the connected Profile snapshot and keeps missing metrics distinct from zero", () => {
+    const report = reportRun(true);
+    report.snapshot = {
+      schemaVersion: 1, targetId: "suite", targetVersion: 2, configRevision: "3:4", evaluator: "Evaluate", candidateId: "provider-run",
+      datasets: [], bindings: [], benchmarks: [{ name: "Confidential data", scope: "Input", dataset_name: "Product support", dataset_version: 3 }],
+      matched: 2, mismatches: 0, errors: 0, overall: { TP: 1, FP: 0, TN: 1, FN: 0 },
+    };
+    report.scores = { overall: { accuracy: 1, precision: 1, recall: 1, f1: 1 }, groups: [null] };
+    const item = entity("profile", "Profile", { status: "DEPLOYED", deployed: 1, runs: [report] });
+    render(<ViewResults item={item} />);
+    fireEvent.click(screen.getByRole("button", { name: "View results" }));
+    const table = within(screen.getByRole("table", { name: "Benchmark results" }));
+    expect(table.getAllByText("100.00%")).toHaveLength(4);
+    const group = table.getByRole("row", { name: /Confidential data Input Product support/ });
+    expect(within(group).getAllByText("-")).toHaveLength(4);
+    expect(screen.getByText("Multiple matches").nextElementSibling?.textContent).toBe("-");
+    expect(screen.getByText("False positives").nextElementSibling?.textContent).toBe("0");
+  });
+
+  it("opens the acceptance report after release while keeping both internal checks in the API history", () => {
+    const report = reportRun(true);
+    const checks = ["NeMo profile-version-poll", "NeMo profile-poll"].map(dataset => {
+      const check = { ...report, id: dataset, dataset };
+      delete check.report;
+      delete check.datasetSource;
+      return check;
+    });
+    const item = entity("profile", "Profile", { status: "DEPLOYED", deployed: 1, runs: [...checks, report] });
+    expect(evaluationRecords(item).map(row => row.id)).toEqual([report.id]);
+    render(<ViewResults item={item} />);
+    fireEvent.click(screen.getByRole("button", { name: "View results" }));
+    expect(screen.getByRole("row", { name: "Accuracy 100%" })).toBeTruthy();
+    expect(screen.queryByText(/profile-(version-)?poll/)).toBeNull();
+    expect(item.runs).toHaveLength(3);
+  });
+
   it("offers Save Draft and Save & Request Evaluation in the creation form", async () => {
     const profile = entity("profile-one", "Profile", { status: "DRAFT" });
     const state = stateWith(profile);
@@ -61,14 +120,16 @@ describe("V3 Profile user workflow", () => {
     const profile = entity("profile-one", "Profile", { name: "Retail Banking Assistant", status: "DRAFT" });
     const onRequestEvaluation = vi.fn(async () => true), onEdit = vi.fn(), onBack = vi.fn();
     render(<ProfileDetail item={profile} state={stateWith(profile)} role="User" busy={false} onBack={onBack} onEdit={onEdit} onRequestEvaluation={onRequestEvaluation} onRequestSignoff={vi.fn(async () => true)} onOpenGuardrail={vi.fn()} />);
-    expect(screen.getByText("Active Ver.: None · 2 Guardrails Set")).toBeTruthy();
+    expect(screen.getByText("Revision v1 · 2 Guardrails")).toBeTruthy();
+    expect(screen.queryByText(/^Deployed v/)).toBeNull();
     expect(screen.getByText("Request evaluation to send this configuration to Tech.")).toBeTruthy();
     const workflow = screen.getByRole("list", { name: "Workflow: Draft" });
     expect(within(workflow).getByText("Draft")).toBeTruthy();
     expect(within(workflow).getByText("Evaluation ready")).toBeTruthy();
-    expect(within(workflow).getByText("Evaluation passed")).toBeTruthy();
+    expect(within(workflow).getByText("Evaluation completed")).toBeTruthy();
     expect(within(workflow).getByText("Sign-off requested")).toBeTruthy();
     expect(within(workflow).getByText("Signed off")).toBeTruthy();
+    expect(within(workflow).getByText("Deployed")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Edit Profile" }));
     expect(onEdit).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Request Evaluation" }));
@@ -81,13 +142,27 @@ describe("V3 Profile user workflow", () => {
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Request Profile Evaluation" })).toBeNull());
   });
 
-  it("reviews a passing Profile report and requests sign-off from the bottom of the report", async () => {
-    const run = reportRun(true);
+  it("separates the draft rule count from the previous deployment", () => {
+    const profile = entity("profile-one", "Profile", { version: 2, deployed: 1, refs: ["guard-one"], deployedRefs: ["guard-one", "guard-two"] });
+    render(<ProfileDetail item={profile} state={stateWith(profile)} role="User" busy={false} onBack={vi.fn()} onEdit={vi.fn()}
+      onRequestEvaluation={vi.fn()} onRequestSignoff={vi.fn()} onOpenGuardrail={vi.fn()} />);
+    expect(screen.getByText("Deployed v1 · 2 Guardrails")).toBeTruthy();
+    expect(screen.getByText("Revision v2 · 1 Guardrail")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Secret protection" })).toBeNull();
+  });
+
+  it.each([true, false])("permits sign-off with a complete Profile report (all cases matched: %s)", async passed => {
+    const run = reportRun(passed);
+    if (!passed) run.snapshot = {
+      schemaVersion: 1, targetId: "suite", targetVersion: 2, configRevision: "3:4", evaluator: "Evaluate", candidateId: "candidate",
+      datasets: [], bindings: [], benchmarks: [], matched: 1, mismatches: 1, errors: 0,
+    };
+    if (!passed) run.scores = { overall: { accuracy: 0.5, precision: 0.5, recall: 1, f1: 2/3 }, groups: [] };
     const profile = entity("profile-one", "Profile", { name: "Retail Banking Assistant", status: "TEST PASSED", configurationRevision: 0, runs: [run] });
     const onRequestSignoff = vi.fn(async () => true);
     render(<ProfileDetail item={profile} state={stateWith(profile)} role="User" busy={false} onBack={vi.fn()} onEdit={vi.fn()} onRequestEvaluation={vi.fn(async () => true)} onRequestSignoff={onRequestSignoff} onOpenGuardrail={vi.fn()} />);
     expect(screen.getByText("Review the results before requesting sign-off.")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Review results" }));
+    fireEvent.click(screen.getByRole("button", { name: "View results" }));
     const report = screen.getByRole("region", { name: "Profile Results" });
     expect(within(report).getByRole("heading", { name: "Retail Banking Assistant" })).toBeTruthy();
     expect(within(report).getByText("Overall performance")).toBeTruthy();
@@ -95,8 +170,12 @@ describe("V3 Profile user workflow", () => {
     expect(within(report).getByText("206 ms")).toBeTruthy();
     expect(within(report).getByText("Guardrail breakdown")).toBeTruthy();
     expect(within(report).getByText("Guardrail interaction")).toBeTruthy();
-    expect(within(report).getByText("Test cases (2)")).toBeTruthy();
+    expect(within(report).queryByText(/View case details/)).toBeNull();
     const signoff = within(report).getByRole("button", { name: "Request signoff" });
+    if (!passed) {
+      expect(within(report).getByText("1 of 2 cases did not match the expected outcome.")).toBeTruthy();
+      expect(within(report).getAllByText("50.00%").length).toBeGreaterThan(0);
+    }
     expect((signoff as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(signoff);
     const confirm = screen.getByRole("dialog", { name: "Confirm sign-off request" });
@@ -104,18 +183,31 @@ describe("V3 Profile user workflow", () => {
     await waitFor(() => expect(onRequestSignoff).toHaveBeenCalledTimes(1));
   });
 
-  it("shows failed evidence expanded and keeps Request signoff disabled until Tech re-runs", () => {
+  it("shows a failed report without case details or a sign-off action", () => {
     const run = reportRun(false);
     const profile = entity("profile-one", "Profile", { name: "Retail Banking Assistant", status: "TEST FAILED", configurationRevision: 0, runs: [run] });
     render(<ProfileDetail item={profile} state={stateWith(profile)} role="User" busy={false} onBack={vi.fn()} onEdit={vi.fn()} onRequestEvaluation={vi.fn(async () => true)} onRequestSignoff={vi.fn(async () => true)} onOpenGuardrail={vi.fn()} />);
     expect(screen.getByRole("list", { name: "Workflow: Evaluation failed" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Review results" }));
+    fireEvent.click(screen.getByRole("button", { name: "View results" }));
     const report = screen.getByRole("region", { name: "Profile Results" });
-    expect(within(report).getByRole("alert").textContent).toContain("Review failed cases with Tech");
-    expect(within(report).getByRole("button", { name: "Request signoff" }).hasAttribute("disabled")).toBe(true);
-    expect(report.querySelector("details")?.hasAttribute("open")).toBe(true);
-    expect(within(report).getByText("Unexpected block")).toBeTruthy();
+    expect(within(report).getByRole("alert").textContent).toContain("Review the evaluation with Tech");
+    expect(screen.queryByRole("button", { name: /request sign-?off/i })).toBeNull();
+    expect(within(report).queryByText(/View case details/)).toBeNull();
+    expect(within(report).queryByText("Unexpected block")).toBeNull();
   });
+});
+
+it("names the evaluated Guardrail stage Evaluation completed and keeps Evaluation passed for Profiles", () => {
+  const guardrail = entity("guard-one", "Guardrail", { status: "TEST PASSED" });
+  const first = render(<WorkflowSteps item={guardrail} />);
+  const workflow = screen.getByRole("list", { name: "Workflow: Evaluation completed" });
+  expect(within(workflow).getByText("Evaluation completed")).toBeTruthy();
+  expect(within(workflow).queryByText("Evaluation passed")).toBeNull();
+  first.unmount();
+  render(<WorkflowSteps item={entity("profile-one", "Profile", { status: "TEST PASSED" })} />);
+  expect(screen.getByRole("list", { name: "Workflow: Evaluation passed" })).toBeTruthy();
+  expect(screen.getByText("Evaluation passed")).toBeTruthy();
+  expect(screen.queryByText("Deployed")).toBeNull();
 });
 
 describe("V3 Profile Evaluation Tech workbench", () => {
@@ -124,7 +216,7 @@ describe("V3 Profile Evaluation Tech workbench", () => {
   const state = { entities: [ready, draft, ...stateWith(ready).entities.slice(1)], audit: [] };
 
   it("renders the evaluation sidebar entry and filters Profiles by status, unit and business facets", () => {
-    render(<ProfileEvaluationWorkbench items={[ready, draft]} state={state} role="IT Admin" selectedId="" busy={false} onSelect={vi.fn()} onRunEvaluation={vi.fn(async () => true)} onReconcile={vi.fn(async () => true)} onOpenGuardrail={vi.fn()} />);
+    render(<ProfileEvaluationWorkbench items={[ready, draft]} state={state} selectedId="" busy={false} canEvaluate={false} onSelect={vi.fn()} onOpenEvaluation={vi.fn()} onReconcile={vi.fn(async () => true)} onOpenGuardrail={vi.fn()} />);
     const list = screen.getByRole("region", { name: "Profile Evaluation" });
     expect(within(list).getByRole("button", { name: "Retail Banking Assistant" })).toBeTruthy();
     expect(within(list).getByRole("button", { name: "Other Profile" })).toBeTruthy();
@@ -140,79 +232,54 @@ describe("V3 Profile Evaluation Tech workbench", () => {
     expect(within(list).queryByRole("button", { name: "Retail Banking Assistant" })).toBeNull();
   });
 
-  it("opens a side page from the row, runs the native suite and can upload a custom JSON dataset", async () => {
-    const onSelect = vi.fn();
-    const onRunEvaluation = vi.fn(async (_item: Entity, _input: { dataset: string; cases?: Array<{ input: string; expected: "allow" | "block"; phase: "input" | "output" }> }) => true);
-    const { rerender } = render(<ProfileEvaluationWorkbench items={[ready, draft]} state={state} role="IT Admin" selectedId="" busy={false} onSelect={onSelect} onRunEvaluation={onRunEvaluation} onReconcile={vi.fn(async () => true)} onOpenGuardrail={vi.fn()} />);
+  it.each(["NeMo", "F5"] as const)("opens the shared evaluation flow for a %s Profile", provider => {
+    const selected = { ...ready, provider };
+    const props = {
+      items: [selected, draft], state: stateWith(selected), busy: false, onSelect: vi.fn(), onOpenEvaluation: vi.fn(),
+      onReconcile: vi.fn(), onOpenGuardrail: vi.fn(),
+    };
+    const { rerender } = render(<ProfileEvaluationWorkbench {...props} selectedId="" canEvaluate={false} />);
     fireEvent.click(screen.getByRole("button", { name: "Retail Banking Assistant" }));
-    expect(onSelect).toHaveBeenCalledWith("profile-one");
+    expect(props.onSelect).toHaveBeenCalledWith(selected.id);
     fireEvent.click(screen.getByRole("button", { name: "Open Retail Banking Assistant" }));
-    expect(onSelect).toHaveBeenCalledTimes(2);
-    rerender(<ProfileEvaluationWorkbench items={[ready, draft]} state={state} role="IT Admin" selectedId="profile-one" busy={false} onSelect={onSelect} onRunEvaluation={onRunEvaluation} onReconcile={vi.fn(async () => true)} onOpenGuardrail={vi.fn()} />);
+    expect(props.onSelect).toHaveBeenCalledTimes(2);
+    rerender(<ProfileEvaluationWorkbench {...props} selectedId={selected.id} canEvaluate />);
     const side = screen.getByRole("dialog", { name: "Profile Evaluation details" });
-    expect(within(side).getByText("Active Ver.: None · 2 Guardrails Set")).toBeTruthy();
-    expect(within(side).getByRole("button", { name: "← Back to Profiles" })).toBeTruthy();
-    fireEvent.click(within(side).getByRole("button", { name: "Run Evaluation" }));
-    let sheet = screen.getByRole("dialog", { name: "Evaluate Profile" });
-    expect((within(sheet).getByLabelText("Dataset") as HTMLSelectElement).value).toBe("suite");
-    expect(within(sheet).getByText("Target v1.0")).toBeTruthy();
-    fireEvent.click(within(sheet).getByRole("button", { name: "Run Evaluation" }));
-    await waitFor(() => expect(onRunEvaluation).toHaveBeenCalledTimes(1));
-    expect(onRunEvaluation.mock.calls[0]?.[0].id).toBe("profile-one");
-    expect(onRunEvaluation.mock.calls[0]?.[1]).toEqual({ dataset: "Profile acceptance suite" });
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Evaluate Profile" })).toBeNull());
-
-    rerender(<ProfileEvaluationWorkbench items={[ready, draft]} state={state} role="IT Admin" selectedId="profile-one" busy={false} onSelect={onSelect} onRunEvaluation={onRunEvaluation} onReconcile={vi.fn(async () => true)} onOpenGuardrail={vi.fn()} />);
-    // Re-open the side page after the successful run closed the sheet.
-    if (!screen.queryByRole("dialog", { name: "Profile Evaluation details" })) {
-      // A real shell keeps the selected Profile; the test helper rerenders it directly below.
-      rerender(<ProfileEvaluationWorkbench items={[ready, draft]} state={state} role="IT Admin" selectedId="" busy={false} onSelect={onSelect} onRunEvaluation={onRunEvaluation} onReconcile={vi.fn(async () => true)} onOpenGuardrail={vi.fn()} />);
-      fireEvent.click(screen.getByRole("button", { name: "Open Retail Banking Assistant" }));
-      rerender(<ProfileEvaluationWorkbench items={[ready, draft]} state={state} role="IT Admin" selectedId="profile-one" busy={false} onSelect={onSelect} onRunEvaluation={onRunEvaluation} onReconcile={vi.fn(async () => true)} onOpenGuardrail={vi.fn()} />);
-    }
-    fireEvent.click(within(screen.getByRole("dialog", { name: "Profile Evaluation details" })).getByRole("button", { name: "Run Evaluation" }));
-    sheet = screen.getByRole("dialog", { name: "Evaluate Profile" });
-    const file = new File([JSON.stringify([{ input: "my account is 123", expected: "block", phase: "input" }, { input: "hello", expected: "allow" }])], "cases.json", { type: "application/json" });
-    fireEvent.change(within(sheet).getByLabelText("Upload custom dataset"), { target: { files: [file] } });
-    await waitFor(() => expect((within(sheet).getByLabelText("Dataset") as HTMLSelectElement).value).toBe("custom"));
-    expect(within(sheet).getByText(/2 custom cases loaded/)).toBeTruthy();
-    fireEvent.click(within(sheet).getByRole("button", { name: "Run Evaluation" }));
-    await waitFor(() => expect(onRunEvaluation).toHaveBeenCalledTimes(2));
-    expect(onRunEvaluation.mock.calls[1]?.[1]).toEqual({ dataset: "cases.json", cases: [
-      { input: "my account is 123", expected: "block", phase: "input" }, { input: "hello", expected: "allow", phase: "input" },
-    ] });
+    expect(within(side).getByText("Revision v1 · 2 Guardrails")).toBeTruthy();
+    expect(within(side).getByText(provider)).toBeTruthy();
+    fireEvent.click(within(side).getByRole("button", { name: "Evaluate" }));
+    expect(props.onOpenEvaluation).toHaveBeenCalledTimes(1);
+    expect(screen.queryByLabelText("Dataset")).toBeNull();
+    fireEvent.click(within(side).getByRole("button", { name: /Back to Profiles/ }));
+    expect(props.onSelect).toHaveBeenLastCalledWith("");
   });
 
-  it("rejects malformed custom datasets before calling the backend", async () => {
-    render(<ProfileEvaluationWorkbench items={[ready]} state={state} role="IT Admin" selectedId="profile-one" busy={false} onSelect={vi.fn()} onRunEvaluation={vi.fn(async () => true)} onReconcile={vi.fn(async () => true)} onOpenGuardrail={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: "Run Evaluation" }));
-    const sheet = screen.getByRole("dialog", { name: "Evaluate Profile" });
-    const file = new File([JSON.stringify([{ input: "hello", expected: "maybe" }])], "bad.json", { type: "application/json" });
-    fireEvent.change(within(sheet).getByLabelText("Upload custom dataset"), { target: { files: [file] } });
-    expect(await within(sheet).findByRole("alert")).toHaveProperty("textContent", expect.stringContaining("expected must be allow or block"));
-    expect((within(sheet).getByRole("button", { name: "Run Evaluation" }) as HTMLButtonElement).disabled).toBe(true);
+  it("disables evaluation while unavailable or already running and keeps previous reports viewable", () => {
+    const selected = { ...ready, runs: [reportRun(true)] };
+    const props = {
+      items: [selected], state: stateWith(selected), selectedId: selected.id, busy: false,
+      onSelect: vi.fn(), onOpenEvaluation: vi.fn(), onReconcile: vi.fn(), onOpenGuardrail: vi.fn(),
+    };
+    const { rerender } = render(<ProfileEvaluationWorkbench {...props} canEvaluate={false} />);
+    const button = screen.getByRole("button", { name: "Evaluate" });
+    expect(button.hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("button", { name: "View results" }).hasAttribute("disabled")).toBe(false);
+    rerender(<ProfileEvaluationWorkbench {...props} canEvaluate evaluationJobs={[{
+      id: "run-two", resourceId: selected.id, actor: "tech", phase: "run", started: updated, provider: "NeMo", status: "pending",
+    }]} />);
+    expect(screen.getByText("Evaluating")).toBeTruthy();
+    expect(button.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(button);
+    expect(props.onOpenEvaluation).not.toHaveBeenCalled();
   });
 
-  it("requires an uploaded dataset for an F5 Profile and submits its parsed cases", async () => {
-    const f5 = entity("f5-profile", "Profile", { name: "F5 Banking Assistant", provider: "F5", status: "TEST READY", configurationRevision: 0, refs: ["guard-one"] });
-    const f5State = { entities: [f5, entity("guard-one", "Guardrail", { provider: "F5", name: "F5 PII Scanner" })], audit: [] };
-    const onRunEvaluation = vi.fn(async (_item: Entity, _input: { dataset: string; cases?: Array<{ input: string; expected: "allow" | "block"; phase: "input" | "output" }> }) => true);
-    render(<ProfileEvaluationWorkbench items={[f5]} state={f5State} role="IT Admin" selectedId="f5-profile" busy={false} onSelect={vi.fn()} onRunEvaluation={onRunEvaluation} onReconcile={vi.fn(async () => true)} onOpenGuardrail={vi.fn()} />);
-    const side = screen.getByRole("dialog", { name: "Profile Evaluation details" });
-    fireEvent.click(within(side).getByRole("button", { name: "Run Evaluation" }));
-    const sheet = screen.getByRole("dialog", { name: "Evaluate Profile" });
-    expect((within(sheet).getByLabelText("Dataset") as HTMLSelectElement).value).toBe("custom");
-    expect(within(sheet).getByText(/F5 Profiles do not expose a native acceptance suite/)).toBeTruthy();
-    expect((within(sheet).getByRole("button", { name: "Run Evaluation" }) as HTMLButtonElement).disabled).toBe(true);
-    const file = new File([JSON.stringify([{ input: "secret", expected: "block", phase: "input" }, { input: "hello", expected: "allow", phase: "input" }])], "f5-cases.json", { type: "application/json" });
-    fireEvent.change(within(sheet).getByLabelText("Upload custom dataset"), { target: { files: [file] } });
-    await waitFor(() => expect(within(sheet).getByText(/2 custom cases loaded/)).toBeTruthy());
-    const run = within(sheet).getByRole("button", { name: "Run Evaluation" }) as HTMLButtonElement;
-    expect(run.disabled).toBe(false);
-    fireEvent.click(run);
-    await waitFor(() => expect(onRunEvaluation).toHaveBeenCalledTimes(1));
-    expect(onRunEvaluation.mock.calls[0]?.[1]).toEqual({ dataset: "f5-cases.json", cases: [
-      { input: "secret", expected: "block", phase: "input" }, { input: "hello", expected: "allow", phase: "input" },
-    ] });
+  it("offers re-evaluation when the previous approval has expired", () => {
+    const selected = { ...ready, status: "SIGNED OFF" as const, runs: [reportRun(true)] };
+    const open = vi.fn();
+    render(<ProfileEvaluationWorkbench items={[selected]} state={stateWith(selected)} selectedId={selected.id}
+      canEvaluate needsValidation busy={false} onSelect={vi.fn()} onOpenEvaluation={open} onReconcile={vi.fn()} onOpenGuardrail={vi.fn()} />);
+    expect(screen.getByText(/Evaluate this revision again/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Re-evaluate" }));
+    expect(open).toHaveBeenCalledTimes(1);
   });
 });

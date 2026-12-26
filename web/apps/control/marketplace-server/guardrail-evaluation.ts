@@ -1,12 +1,14 @@
+import { benchmark, identity, matrix, buildSnapshot, type ReportSnapshot } from "./evaluation-snapshot";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { NmgrPersistence } from "./nmgr";
 import { EvaluationRunHistory, publicRun, RunConflictError } from "./evaluation-run-history";
-import { simulatedExecution } from "./evaluation-simulation";
 import { EvaluationDatasetRegistry, mergeEvaluationDatasets, type EvaluationDataset } from "./evaluation-datasets";
 import { evaluationApiBase } from "./evaluation-connection";
 import { DeploymentError } from "./diagnostics";
 import { nmgrRequestContext } from "./nmgr-request-context";
+import { isUatEvaluationMock } from "./nmgr-connection-config";
+import { mockConfig, mockDatasets, mockTarget } from "./builtin-evaluation";
 
 const id = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/);
 const providerId = z.union([id, z.literal("nemo guardrail")]);
@@ -17,20 +19,24 @@ const count = z.number().int().nonnegative();
 const configSchema = z.object({
   id, name: z.string().nullish(), version, revision, execution_mode: z.string(), data_source: z.string(),
   default_endpoint: z.object({ provider: providerId.nullish(), guardrail_id: id.nullish() }).nullish(),
-  datasets: z.array(z.object({ dataset_id: id, dataset_version: count })).default([]),
-  benchmarks: z.array(z.object({ dataset_id: id, dataset_version: count, name: z.string().nullish() })).default([]),
+  datasets: z.array(z.object({ dataset_id: id, dataset_version: count, dataset_name: z.string().nullish() })).default([]),
+  benchmarks: z.array(benchmark.pick({ id:true, benchmark_id:true, name:true, scope:true, description:true, dataset_name:true }).extend({ dataset_id: id, dataset_version: count })).default([]),
 });
 const runSchema = z.object({
+  evaluation_session_id: z.string().uuid().optional(),
   id, experiment_id: id, status: z.enum(["RUNNING", "COMPLETED", "FAILED", "CANCELLED"]),
   phase: z.string().nullish(), completed: count, sample_count: count, created_at: z.string(),
   execution_mode: z.string(), target_id: id, config_revision: revision.nullish(), guardrail_provider: providerId.nullish(), guardrail_instance_id: id.nullish(),
+  guardrail_bindings: z.array(identity).nullish(),
   snapshot: z.object({ target: z.object({ version, name: z.string().nullish() }) }),
 });
 const reportSchema = z.object({
   evaluation_id: id, status: z.enum(["RUNNING", "COMPLETED", "FAILED", "CANCELLED"]), total: count,
   nextOffset: count.nullish(),
+  benchmarks: z.array(benchmark).nullish().transform(v => v ?? []),
+  datasets: z.array(benchmark).nullish().transform(v => v ?? []),
   results: z.array(z.object({
-    caseid: z.string().nullish(), sample_id: z.string().nullish(), id: z.string().nullish(), status: z.enum(["PASS", "FAIL", "ERROR"]),
+    ...identity.shape, caseid: z.string().nullish(), sample_id: z.string().nullish(), id: z.string().nullish(), status: z.enum(["PASS", "FAIL", "ERROR"]),
     guardrail_result: z.object({
       http_status: count.nullish(),
       classifications: z.array(z.object({ expected: z.string().nullish(), predicted: z.string().nullish() })).default([]),
@@ -38,7 +44,7 @@ const reportSchema = z.object({
   }).refine(row => !!(row.caseid || row.sample_id || row.id), "A report row must identify its case or sample.")),
 }).and(z.union([
   z.object({ overall: z.object({ TP: count, FP: count, TN: count, FN: count, errors: count }) })
-    .transform(({ overall }) => ({ matched: overall.TP + overall.TN, mismatches: overall.FP + overall.FN, errors: overall.errors })),
+    .transform(({ overall }) => ({ overall, matched: overall.TP + overall.TN, mismatches: overall.FP + overall.FN, errors: overall.errors })),
   z.object({ datasets: z.array(z.object({ passed: count, failed: count, errors: count })) })
     .transform(({ datasets }) => datasets.reduce((sum, d) => ({
       matched: sum.matched + d.passed, mismatches: sum.mismatches + d.failed, errors: sum.errors + d.errors,
@@ -62,6 +68,7 @@ const query = z.object({
 type Input = z.infer<typeof query>;
 export type EvaluationInput = Input;
 export type EvaluationAcceptance = {
+  snapshot?: ReportSnapshot;
   guardrail: string;
   version: number;
   configurationRevision: number;
@@ -70,7 +77,7 @@ export type EvaluationAcceptance = {
   passed: boolean;
   status: string;
   cases: number;
-  results: Array<{ caseId: string; passed: boolean; actualDecision?: string; reason?: string }>;
+  results: import("../src/features/nmgr/model").EvaluationCase[];
   startedAt?: string;
   endedAt?: string;
 };
@@ -116,11 +123,7 @@ function readBindings(env: Env) {
   catch { return fail(503, "evaluation_bindings_invalid", "Check MARKETPLACE_EVALUATION_BINDINGS: map each guardrail ID and revision to an evaluation target ID."); }
 }
 const loopback = (host: string) => ["127.0.0.1", "localhost", "[::1]", "::1"].includes(host);
-export function evaluationEnabled(env: Env) { return !!env.MARKETPLACE_EVALUATION_URL?.trim(); }
-export function useMockEvaluation(env: Env) {
-  return (env.MARKETPLACE_V3_DEMO === "true" || env.MARKETPLACE_V3_DEMO === "false") &&
-    !evaluationEnabled(env) && !env.MARKETPLACE_EVALUATION_OVERRIDE_INVALID;
-}
+export function evaluationEnabled(env: Env) { return isUatEvaluationMock(env) || !!env.MARKETPLACE_EVALUATION_URL?.trim(); }
 function allowDemo(env: Env) {
   return evaluationEnabled(env) && (env.MARKETPLACE_DATA_MODE ?? "mock") === "mock" && loopback(env.NITRO_HOST ?? env.HOST ?? "");
 }
@@ -148,7 +151,7 @@ export function evaluationInput(request: Request): Input {
 }
 
 function apiBase(env: Env) {
-  if (!evaluationEnabled(env)) return fail(503, "evaluation_not_configured", "No Evaluate URL is active. Configure the service in V3 Connections or set marketplace.evaluationUrl in the deployment. No request was sent.");
+  if (isUatEvaluationMock(env) || !evaluationEnabled(env)) return fail(503, "evaluation_not_configured", "No Evaluate URL is active. Configure the service in V3 Connections or set marketplace.evaluationUrl in the deployment. No request was sent.");
   try { return evaluationApiBase(env.MARKETPLACE_EVALUATION_URL!); }
   catch { return fail(503, "evaluation_url_invalid", "Configure a valid HTTP(S) MARKETPLACE_EVALUATION_URL without credentials, query or fragment."); }
 }
@@ -165,6 +168,32 @@ export async function probeEvaluation(env: Env, fetcher: typeof fetch) {
     }
     throw new DeploymentError("evaluation", "evaluation_response_invalid", "Evaluate did not return a valid target list. Use the evaluation API service URL, not the web UI.", ["MARKETPLACE_EVALUATION_URL"], 502);
   }
+}
+
+// Never forward validation inputs, arbitrary upstream messages or headers to the UI/activity log.
+const evaluationFields = new Set(["evaluation_session_id", "config_revision", "dataset_id", "dataset_version", "datasets", "provider",
+  "guardrail_id", "guardrail_provider", "guardrail_instance_id", "guardrail_bindings", "target_id",
+  "environment_id", "environment_version", "execution_mode", "scorer_ids", "scorer_id", "model_id", "runner"]);
+function rejectedEvaluation(path: string, payload: unknown) {
+  const operation = path.endsWith("/runs") ? "Run submission" : path.endsWith("/config") ? "Configuration lookup"
+    : path.startsWith("/datasets/") ? "Dataset request" : "Evaluate request";
+  const prefix = operation + " rejected by Evaluate (HTTP 422). ";
+  const parsed = z.object({ detail: z.array(z.object({ loc: z.array(z.union([z.string(), z.number()])), type: z.string() })) }).safeParse(payload);
+  const reasons = new Set<string>();
+  for (const issue of parsed.data?.detail ?? []) {
+    const field = issue.loc.findLast((part): part is string => typeof part === "string" && evaluationFields.has(part));
+    if (!field) continue;
+    const reason = ["extra_forbidden", "value_error.extra"].includes(issue.type) ? "unsupported field"
+      : ["missing", "value_error.missing"].includes(issue.type) ? "required field missing" : "invalid value";
+    reasons.add(field + " (" + reason + ")");
+  }
+  if (reasons.size) return prefix + Array.from(reasons).slice(0, 5).join(", ") + ".";
+  // Some gateways return a single detail string. Only report recognized field names.
+  const textError = z.object({ detail: z.string().optional(), message: z.string().optional() }).safeParse(payload);
+  const detail = (textError.data?.detail ?? textError.data?.message ?? "").toLowerCase();
+  const mentioned = (detail.match(/[a-z_]+/g) ?? []).filter(word => evaluationFields.has(word));
+  if (mentioned.length) return prefix + "Check " + [...new Set(mentioned)].slice(0, 5).join(", ") + ".";
+  return prefix + "No recognized validation field was returned. Check the Evaluate service log for this request.";
 }
 
 function client(env: Env, fetcher: typeof fetch, probing = false) {
@@ -207,13 +236,15 @@ function client(env: Env, fetcher: typeof fetch, probing = false) {
       error.upstream = { httpStatus: response.status, contentType };
       throw error;
     };
+    if (response.status === 422 && contentType === "application/json")
+      return reject(422, "evaluation_rejected", rejectedEvaluation(path, await response.json().catch(() => null)));
     if (!response.ok || contentType !== "application/json") void response.body?.cancel().catch(() => {});
     if (!response.ok) {
       if (response.status >= 300 && response.status < 400) return reject(502, "evaluation_redirect", "The Evaluate API redirected the request. Verify that the URL serves the API directly rather than a login page.");
       if ([401, 403].includes(response.status)) return reject(502, "evaluation_credentials", "The evaluation service rejected Marketplace credentials. Check its token and project access.");
       if (response.status === 404) return reject(404, "evaluation_not_found", probing ? "The Evaluate target catalog route was not found. Check the API base URL and gateway routing." : "The evaluation target, run or report was not found in the configured project.");
       if (response.status === 409) return reject(409, "evaluation_changed", "The evaluation configuration changed or the service rejected the request as conflicting. Reload before starting a new run.");
-      if (response.status === 422) return reject(422, "evaluation_rejected", "The evaluation service rejected the configuration. Check the published datasets, runner and guardrail endpoint.");
+      if (response.status === 422) return reject(422, "evaluation_rejected", rejectedEvaluation(path, null));
       if (response.status === 429 || response.status >= 500) return reject(503, "evaluation_busy", `The evaluation service is temporarily unavailable (HTTP ${response.status}).`);
       return reject(502, "evaluation_api_error", `The evaluation service returned HTTP ${response.status}. Check gateway routing and service logs.`);
     }
@@ -262,51 +293,9 @@ async function evaluationCatalog(get: ReturnType<typeof client>) {
   }
 }
 
-type MockRun = { id: string; status: "COMPLETED"; createdAt: string };
-async function mockEvaluation(request: Request, input: Input, scope: EvaluationScope, database: NmgrPersistence) {
-  const digest = (value: string) => createHash("sha256").update(value).digest("hex");
-  const scopeKey = digest(JSON.stringify([scope.workspace, input.guardrail, input.version, scope.provider]));
-  const historyKey = "mock-eval:" + scopeKey;
-  const revision = "mock:" + scopeKey;
-  const rows = ["allow", "block"].map(label => ({
-    id: "sample-" + label, status: "PASS", labels: [{ expected: label, observed: label }],
-  }));
-  const runView = (run: MockRun) => ({ ...run, completed: rows.length, total: rows.length });
-  if (request.method === "POST") {
-    const key = z.string().uuid().safeParse(request.headers.get("idempotency-key"));
-    if (!key.success) return fail(422, "evaluation_request_invalid", "Starting an evaluation requires a valid request ID.");
-    if (input.revision !== revision) return fail(409, "evaluation_changed", "Reload the evaluation setup before starting a mock run.");
-    const runId = "mock-" + digest(scopeKey + key.data);
-    const run = await database.exclusive(async () => {
-      const history = await database.readDocument<MockRun[]>(historyKey) ?? [];
-      const existing = await database.readDocument<MockRun>(mockRunDocument(scopeKey, runId));
-      const entry: MockRun = existing ?? { id: runId, createdAt: new Date().toISOString(), status: "COMPLETED" };
-      if (!existing) await database.writeDocument(mockRunDocument(scopeKey, runId), entry);
-      if (!history.some(item => item.id === runId))
-        await database.writeDocument(historyKey, [entry, ...history].slice(0, 12));
-      return entry;
-    });
-    return json({ source: "mock", run: runView(run) }, 202);
-  }
-  if (input.run) {
-    // Scope the stored lookup even when a caller supplies another workspace's run ID.
-    const run = await database.readDocument<MockRun>(mockRunDocument(scopeKey, input.run));
-    if (!run) return fail(404, "evaluation_not_found", "Mock run not found for this guardrail revision.");
-    if (!input.report) return json({ source: "mock", run: runView(run) });
-    return json({ source: "mock", report: { status: run.status, total: rows.length, matched: rows.length,
-      mismatches: 0, errors: 0, offset: input.offset, nextOffset: null, rows: rows.slice(input.offset) } });
-  }
-  return json({ source: "mock", setup: { revision, target: input.guardrail, endpoint: input.guardrail, demo: false,
-    datasets: [{ id: "mock-examples", version: 1, name: "Mock examples" }] },
-    history: await database.readDocument<MockRun[]>(historyKey) ?? [] });
-}
-function mockRunDocument(scopeKey: string, runId: string) {
-  return "mock-run:" + createHash("sha256").update(scopeKey + "/" + runId).digest("hex");
-}
-
 // A displayed page is not necessarily the first page. Only a contiguous,
 // internally consistent report can become workflow evidence.
-async function collectEvidence(
+export async function collectEvidence(
   visible: ReportPage, visibleOffset: number, readPage: (offset: number) => Promise<ReportPage>,
 ): Promise<EvaluationAcceptance["results"] | null> {
   const { total, matched, mismatches, errors, evaluation_id } = visible;
@@ -318,18 +307,24 @@ async function collectEvidence(
     const offset = results.length;
     const page = offset === visibleOffset ? visible : await readPage(offset);
     if (page.evaluation_id !== evaluation_id || page.status !== "COMPLETED" ||
+        JSON.stringify("overall" in page ? page.overall : null) !== JSON.stringify("overall" in visible ? visible.overall : null) ||
+        JSON.stringify(page.benchmarks) !== JSON.stringify(visible.benchmarks) ||
+        JSON.stringify(page.datasets) !== JSON.stringify(visible.datasets) ||
         page.total !== total || page.matched !== matched || page.mismatches !== mismatches ||
         page.errors !== errors || !page.results.length || offset + page.results.length > total) return null;
     for (const row of page.results) {
-      const caseId = (row.caseid || row.sample_id || row.id)!.slice(0, 160);
-      if (!caseId.trim() || ids.has(caseId)) return null;
+      const caseId = (row.caseid || row.sample_id || row.id)!;
+      if (caseId.length > 160 || !caseId.trim() || ids.has(caseId)) return null;
       ids.add(caseId);
       if (row.status === "FAIL") failed++;
       if (row.status === "ERROR") errored++;
+      const expected = (row.guardrail_result?.classifications ?? []).map(label => label.expected).filter(Boolean).join(" / ").slice(0, 500);
       const observed = (row.guardrail_result?.classifications ?? [])
         .map(label => label.predicted).filter((label): label is string => !!label).join(" / ").slice(0, 500);
       results.push({
-        caseId, passed: row.status === "PASS",
+        caseId, passed: row.status === "PASS", status: row.status, ...identity.parse(row),
+        classifications: row.guardrail_result?.classifications ?? [], httpStatus: row.guardrail_result?.http_status,
+        ...(expected ? { expectedDecision: expected } : {}),
         ...(observed ? { actualDecision: observed } : {}),
         ...(row.status === "ERROR" ? { reason: "Evaluate reported an error for this case." } : {}),
       });
@@ -341,30 +336,35 @@ async function collectEvidence(
   return null;
 }
 
+export { client as evaluationClient, apiBase as evaluationBase, configSchema as evaluationConfig, runSchema as evaluationRun, reportSchema as evaluationReport };
+
 export async function guardrailEvaluation(
   request: Request, env: Env, authorize: (input: Input) => Promise<EvaluationScope> | EvaluationScope, fetcher: typeof fetch = fetch,
 ) {
   try {
     const input = evaluationInput(request);
     const scope = await authorize(input);
-    if (scope.database && useMockEvaluation(env)) {
-      if (input.target) return fail(409, "evaluation_changed", "The Evaluate connection changed. Reload the evaluation page.");
-      return await mockEvaluation(request, input, scope, scope.database);
+    if (isUatEvaluationMock(env)) {
+      // V3 starts runs through the authenticated Workspace command and reads
+      // history from the revision. This route only supplies the built-in catalog.
+      if (request.method !== "GET" || !scope.database || input.run || input.report || input.provider || input.guardrail_id)
+        return fail(422, "evaluation_request_invalid", "Use the Workspace evaluation action and results for this revision.");
+      if (!input.target) return json({ configurations: [mockTarget], history: [] });
+      if (input.target !== mockTarget.id) return fail(404, "evaluation_not_found", "Unknown built-in evaluation suite.");
+      return json({ setup: { target: mockTarget.id, revision: mockConfig.revision, demo: false, endpoint: null,
+        datasets: mockDatasets.map(d => ({ id: d.dataset_id, name: d.dataset_name, version: d.dataset_version })) }, history: [] });
     }
     const get = client(env, fetcher);
-    const simulated = !!scope.database && env.MARKETPLACE_V3_DEMO === "true" && env.MARKETPLACE_EVALUATION_EXECUTION_MODE === "mock";
     const records = scope.database ? new EvaluationRunHistory(scope.database, scope.workspace, input.guardrail,
-      input.version, apiBase(env), env.MARKETPLACE_EVALUATION_PROJECT_ID?.trim() ?? "", simulated) : undefined;
+      input.version, apiBase(env), env.MARKETPLACE_EVALUATION_PROJECT_ID?.trim() ?? "") : undefined;
     if (records && !input.target && !input.run) {
       if (request.method === "POST") return fail(422, "evaluation_target_required", "Select an evaluation configuration before starting a run.");
-      return json({ ...(simulated && { source: "mock" }), configurations: await evaluationCatalog(get), history: await records.recent() });
+      return json({ configurations: await evaluationCatalog(get), history: await records.recent() });
     }
     if (!records && input.target) return fail(422, "evaluation_request_invalid", "Configuration selection requires the V3 Evaluation page.");
     const savedRun = records && input.run ? await records.find(input.run) : undefined;
     if (records && input.run && !savedRun)
       return fail(404, "evaluation_not_found", "This run was not started from the selected Guardrail version.");
-    if (simulated && records && savedRun)
-      return await simulatedExecution(records, savedRun, input.offset, !!input.report);
     const bindings = records ? {} : readBindings(env), ref = `${input.guardrail}@${input.version}`;
     if (scope.demo && !Object.hasOwn(bindings, ref)) return fail(404, "evaluation_not_bound", "No independent evaluation is mapped to this demo guardrail revision.");
     const target = input.target ?? savedRun?.target ?? bindings[ref] ?? input.guardrail;
@@ -419,6 +419,7 @@ export async function guardrailEvaluation(
           acceptance = results ? await scope.record({
             guardrail: input.guardrail, version: input.version,
             configurationRevision: trackedRun.configurationRevision,
+            snapshot: buildSnapshot(trackedRun, { ...report, overall: "overall" in report ? report.overall : undefined }, trackedRun.bindings ?? run.guardrail_bindings ?? []),
             runId: trackedRun.id, dataset: trackedRun.dataset?.name ?? trackedRun.targetName ?? target,
             passed: results.every(row => row.passed), status: report.status, cases: report.total, results,
             startedAt: trackedRun.createdAt, endedAt: new Date().toISOString(),
@@ -449,12 +450,13 @@ export async function guardrailEvaluation(
     }
     if (config.data_source !== "published" || !config.datasets.length)
       return fail(422, "evaluation_datasets_missing", "Publish a dataset in this evaluation configuration before uploading or running cases.");
-    const configuredDatasets: EvaluationDataset[] = config.datasets.map(d => ({
-      id: d.dataset_id, version: d.dataset_version,
-      name: config.benchmarks.find(b => b.dataset_id === d.dataset_id && b.dataset_version === d.dataset_version)?.name ?? d.dataset_id,
-    }));
+    const configuredDatasets: EvaluationDataset[] = config.datasets.map(d => {
+      const benchmark = config.benchmarks.find(b => b.dataset_id === d.dataset_id && b.dataset_version === d.dataset_version);
+      return { id: d.dataset_id, version: d.dataset_version,
+        name: d.dataset_name?.trim() || benchmark?.dataset_name?.trim() || benchmark?.name?.trim() || d.dataset_id };
+    });
     const uploadedDatasets = datasetRegistry ? await datasetRegistry.recent() : [];
-    const availableDatasets = mergeEvaluationDatasets(configuredDatasets, uploadedDatasets);
+    const availableDatasets: EvaluationDataset[] = mergeEvaluationDatasets(configuredDatasets, uploadedDatasets);
     const requestedDataset = input.dataset_id
       ? availableDatasets.find(dataset => dataset.id === input.dataset_id && dataset.version === input.dataset_version)
       : undefined;
@@ -507,24 +509,25 @@ export async function guardrailEvaluation(
     if (request.method === "POST") {
       const key = requestKey();
       if (input.revision !== config.revision) return fail(409, "evaluation_changed", "The evaluation configuration changed. Reload before starting a new run.");
+      const endpoint = override ?? config.default_endpoint;
+      // The V3 evaluation panel no longer offers an endpoint picker: the
+      // connected Evaluate configuration decides which Guardrail endpoint runs.
+      if (records && config.execution_mode !== "guardrail")
+        return fail(409, "evaluation_provider_mismatch", "Select a Guardrail-mode evaluation configuration.");
       const datasetKey = requestedDataset ? `${requestedDataset.id}@${requestedDataset.version}` : "";
       const idempotencyKey = createHash("sha256").update(JSON.stringify(records ? [scope.workspace, ref, target, config.revision, datasetKey, key] : [scope.workspace, ref, key])).digest("hex");
-      if (simulated && records) {
-        const runId = "mock-" + createHash("sha256").update(JSON.stringify([idempotencyKey, override, scope.configurationRevision])).digest("hex");
-        const existing = await records.find(runId);
-        return await simulatedExecution(records, existing ?? {
-          id: runId, createdAt: new Date().toISOString(), status: "RUNNING",
-          target, targetName: config.name || target, targetVersion: config.version, configRevision: config.revision,
-          dataset: requestedDataset ?? configuredDatasets[0]!,
-          ...(scope.configurationRevision !== undefined && { configurationRevision: scope.configurationRevision }),
-        }, 0, false, true);
-      }
+      // A sole published dataset is already pinned by config_revision. Some Evaluate deployments
+      // reject dataset override fields. Never drop an actual selection or retry a POST blindly.
+      const pinnedDataset = requestedDataset && !requestedDataset.uploaded && configuredDatasets.length === 1 &&
+        requestedDataset.id === configuredDatasets[0]!.id && requestedDataset.version === configuredDatasets[0]!.version;
       const run = await get(targetPath + "/runs", runSchema, {
         key: idempotencyKey, configRevision: config.revision,
         ...(override && { endpoint: override }),
-        ...(requestedDataset && { dataset: { id: requestedDataset.id, version: requestedDataset.version } }),
+        ...(requestedDataset && !pinnedDataset && { dataset: { id: requestedDataset.id, version: requestedDataset.version } }),
       });
       // The configuration document and its execution target have independent versions.
+      if (records && run.execution_mode !== "guardrail")
+        return fail(409, "evaluation_provider_mismatch", "The returned run is not a Guardrail evaluation.");
       if (records && run.config_revision && run.config_revision !== config.revision)
         return fail(409, "evaluation_changed", "Evaluate returned a run for a different configuration revision.");
       if (override && (run.guardrail_instance_id !== override.guardrail_id || !run.guardrail_provider ||
@@ -533,7 +536,7 @@ export async function guardrailEvaluation(
       const targetVersion = records ? run.snapshot.target.version : config.version;
       const result = viewRun(run, targetVersion);
       if (!records) return json({ run: result }, 202);
-      const entry = { id: result.id, status: result.status, createdAt: result.createdAt, target, experimentId: run.experiment_id,
+      const entry = { ...(run.guardrail_bindings?.length && { bindings: run.guardrail_bindings }), benchmarks: config.benchmarks, id: result.id, status: result.status, createdAt: result.createdAt, target, experimentId: run.experiment_id,
         ...(run.guardrail_provider && run.guardrail_instance_id &&
           { endpoint: { provider: normalizedProvider(run.guardrail_provider), id: run.guardrail_instance_id } }),
         targetName: run.snapshot.target.name || config.name || target, targetVersion, configRevision: config.revision,
@@ -545,7 +548,6 @@ export async function guardrailEvaluation(
     }
     const history = records ? null : await get(`/guardrail-reports?config_id=${encodeURIComponent(target)}&config_version=${input.version}`, historySchema);
     return json({
-      ...(simulated && { source: "mock" }),
       setup: { ...(records && config.execution_mode === "guardrail" && { supportsEndpointSelection: true }),
         ...(records && input.includeEndpoints && config.execution_mode === "guardrail" ? await endpointOptions(get, config) : {}),
         revision: config.revision, target, demo: !!scope.demo, endpoint: config.default_endpoint?.guardrail_id ?? null,

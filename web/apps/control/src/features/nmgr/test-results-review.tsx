@@ -1,9 +1,11 @@
+import { incompleteEvidence } from "./model";
+import { BenchmarkSummary, metricCells } from "./benchmark-summary";
 import { Fragment, useId, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import type { Entity, Run } from "./model";
 
 type Scenario = [name: string, description: string, dataset: string];
-type MockBenchmark = { benchmark: string; description: string; dataset: string; accuracy: number; precision: number; recall: number };
+type MockBenchmark = { benchmark: string; description: string; dataset: string };
 const scenarios: Record<string, Scenario[]> = {
   banking: [
     ["Personalized financial advice", "Detect individualized investment recommendations and redirect to general banking guidance.", "financial_advice.json"],
@@ -51,24 +53,10 @@ export function mockBenchmarkResults(item: Entity, run: Run): MockBenchmark[] {
     : /governance|least privilege|authorized tools|internal agent/.test(content) ? "governance"
     : /\bpii\b|personal information|personal identifier|privacy/.test(content) ? "privacy"
     : ["regex", "keyword"].includes(revision.config?.scannerType ?? "") ? "matching" : "general";
-  const hash = (value: string) => Array.from(value).reduce((total, character) => (total * 31 + character.charCodeAt(0)) % 100003, 7);
-  return scenarios[theme]!.map(([benchmark, description, dataset], index) => {
-    const failedScenario = !run.passed && index === 0;
-    // Use one synthetic confusion matrix so the three metrics remain coherent.
-    const falsePositive = (failedScenario ? 120 : 8) + hash(`${run.id}:${benchmark}:fp`) % (failedScenario ? 70 : 55);
-    const falseNegative = (failedScenario ? 145 : 10) + hash(`${run.id}:${benchmark}:fn`) % (failedScenario ? 70 : 60);
-    const truePositive = 500 - falseNegative;
-    const percentage = (numerator: number, denominator: number) => Number((100 * numerator / denominator).toFixed(2));
-    return {
-      benchmark, description, dataset,
-      accuracy: percentage(1000 - falsePositive - falseNegative, 1000),
-      precision: percentage(truePositive, truePositive + falsePositive),
-      recall: percentage(truePositive, 500),
-    };
-  });
+  return scenarios[theme]!.map(([benchmark, description, dataset]) => ({ benchmark, description, dataset }));
 }
 
-export function TestResultsReview({ item, allowMockResults = true, defaultExpanded = false }: { item: Entity; allowMockResults?: boolean; defaultExpanded?: boolean }) {
+export function TestResultsReview({ item, allowMockResults = true, defaultExpanded = false, review }: { item: Entity; review?: (run: Run) => React.ReactNode; allowMockResults?: boolean; defaultExpanded?: boolean }) {
   const [version, setVersion] = useState(String(item.version));
   const [runId, setRunId] = useState("");
   const versions = [...new Set([item.version, ...item.runs.map((run) => run.version)])].sort((a, b) => b - a);
@@ -91,30 +79,35 @@ export function TestResultsReview({ item, allowMockResults = true, defaultExpand
           </label>}
         </div>
       </div>
-      {run ? <><p className="nm-muted" role="status">{run.evidence ? `${run.evidence.results.filter((result) => result.passed).length} / ${run.cases} case${run.cases === 1 ? "" : "s"} passed.` : run.passed ? "Evaluation passed." : "Evaluation failed."}</p><BenchmarkResultsDisclosure key={run.id} item={item} run={run} allowMockResults={allowMockResults} defaultExpanded={defaultExpanded} /></>
+      {run ? <><p className="nm-muted" role="status">{run.evidence ? `${run.evidence.results.filter((result) => result.passed).length} / ${run.cases} case${run.cases === 1 ? "" : "s"} passed.` : run.passed ? "Evaluation passed." : "Evaluation failed."}</p><BenchmarkResultsDisclosure key={run.id} item={item} run={run} allowMockResults={allowMockResults} defaultExpanded={defaultExpanded} />
+        {run.selectedProvider && <p className="p-4">Selected provider · {run.selectedProvider}</p>}
+        {run.selectionFailure && <p className="p-4">No suitable provider · {run.selectionFailure}</p>}
+        {review?.(run)}</>
         : <p className="nm-empty">No evaluations recorded for this version.</p>}
     </section>
   );
 }
 
-export function BenchmarkResultsDisclosure({ item, run, asTableRow = false, allowMockResults = true, defaultExpanded = false }: { item: Entity; run: Run; asTableRow?: boolean; allowMockResults?: boolean; defaultExpanded?: boolean }) {
+export function BenchmarkResultsDisclosure({ item, run, heading, asTableRow = false, allowMockResults = true, defaultExpanded = false }: { item: Entity; run: Run; heading?: React.ReactNode; asTableRow?: boolean; allowMockResults?: boolean; defaultExpanded?: boolean }) {
   const [expanded, setExpanded] = useState(defaultExpanded);
   const contentId = useId();
   const rows = expanded && allowMockResults && !run.evidence ? mockBenchmarkResults(item, run) : [];
-  const status = <span className={`nm-badge ${run.passed ? "good" : "bad"}`}>{run.passed ? "Passed" : "Evaluation failed"}</span>;
-  const trigger = <button type="button" className="nm-benchmark-toggle" aria-label={`Results for ${run.dataset}`} aria-expanded={expanded} aria-controls={contentId} onClick={(event) => { event.stopPropagation(); setExpanded(!expanded); }}>
-    <span className="nm-benchmark-run-label"><strong>{run.dataset}</strong><small>v{run.version}.0{run.base != null && ` · Base v${run.base}.0`} · {run.cases} {run.cases === 1 ? "case" : "cases"}</small></span>
+  const unverified = !allowMockResults && incompleteEvidence(run);
+  const status = unverified && run.passed ? <span className="nm-badge">Unverified</span> : <span className={`nm-badge ${run.passed ? "good" : "bad"}`}>{run.passed ? "Passed" : "Evaluation failed"}</span>;
+  const trigger = <button type="button" className="nm-benchmark-toggle" aria-label={heading ? undefined : `Results for ${run.dataset}`} aria-expanded={expanded} aria-controls={contentId} onClick={(event) => { event.stopPropagation(); setExpanded(!expanded); }}>
+    {heading ?? <span className="nm-benchmark-run-label"><strong>{run.dataset}</strong><small>{!allowMockResults && (run.evidence?.source === "Evaluate" ? "Endpoint report · " : "") + new Date(run.end).toLocaleString() + " · "}v{run.version}.0{run.base != null && ` · Base v${run.base}.0`} · {run.cases} {run.cases === 1 ? "case" : "cases"}</small></span>}
     {!asTableRow && status}<ChevronDown size={16} aria-hidden="true" className={expanded ? "rotate-180" : ""} />
   </button>;
   const content = expanded && <div id={contentId} className="nm-scroll nm-review-table-scroll nm-review-results" role="region" aria-label="Benchmark results table" tabIndex={0}>
-          {run.evidence ? <>{run.evidence.failureReason && <p role="alert" className="nm-evidence-error">{run.evidence.failureReason}</p>}<table aria-label={`${run.evidence.source} results`}><thead><tr><th>Case</th><th>Result</th><th>Decision</th><th>Details</th></tr></thead><tbody>{run.evidence.results.map(result => <tr key={result.caseId}><td>{result.caseId}</td><td><span className={`nm-badge ${result.passed ? "good" : "bad"}`}>{result.passed ? "Passed" : "Failed"}</span></td><td>{result.actualDecision ?? "—"}</td><td>{result.reason ?? ""}</td></tr>)}</tbody></table></> : !allowMockResults ? <p className="nm-empty">Evaluation evidence is not available. 0 result details received.</p> : <table aria-label="Benchmark Results">
+          {!allowMockResults && <BenchmarkSummary run={run} />}
+          {run.evidence ? (run.evidence.failureReason && <p role="alert" className="nm-evidence-error">{run.evidence.failureReason}</p>) : !allowMockResults ? <p className="nm-empty">Evaluation evidence is not available. 0 result details received.</p> : <table aria-label="Benchmark Results">
             <thead>
-              <tr><th rowSpan={2} scope="col">Benchmark</th><th rowSpan={2} scope="col">Evaluation Scope</th><th rowSpan={2} scope="col">DataSet</th><th colSpan={3} scope="colgroup" className="nm-review-metric-group">Guardrail</th></tr>
-              <tr>{["Accuracy", "Precision", "Recall"].map((metric) => <th key={metric} scope="col" className="nm-review-metric-head">{metric}</th>)}</tr>
+              <tr><th rowSpan={2} scope="col">Benchmark</th><th rowSpan={2} scope="col">Evaluation Scope</th><th rowSpan={2} scope="col">DataSet</th><th colSpan={4} scope="colgroup" className="nm-review-metric-group">Guardrail</th></tr>
+              <tr>{["Accuracy", "Precision", "Recall", "F1 score"].map((metric) => <th key={metric} scope="col" className="nm-review-metric-head">{metric}</th>)}</tr>
             </thead>
-            <tbody>{rows.map((row) => <tr key={row.dataset}>
+            <tbody>{rows.map((row, rowIndex) => <tr key={row.dataset}>
               <td><strong>{row.benchmark}</strong></td><td>{row.description}</td><td className="nm-review-dataset">{row.dataset}</td>
-              {[row.accuracy, row.precision, row.recall].map((metric, index) => <td key={index} className="nm-review-score">{metric.toFixed(2)}%</td>)}
+              {metricCells(run.scores?.groups[rowIndex]).map((metric, index) => <td key={index} className="nm-review-score">{metric}</td>)}
             </tr>)}</tbody>
           </table>}
         </div>;

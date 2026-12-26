@@ -1,8 +1,9 @@
 import type { Entity } from "../src/features/nmgr/model";
 import type { NmgrBinding, NmgrRemote } from "./nmgr";
 import type { F5Remote } from "./f5-client";
+import { verifyF5Profile } from "./nmgr-f5";
 import { StoreError } from "./marketplace-db";
-import { reportFailure } from "./diagnostics";
+import { DeploymentError, reportFailure } from "./diagnostics";
 
 export type ResourceObservation = { id: string; revision: number; checkedAt: string; status: "local_only" | "available" | "changed" | "missing" | "unavailable" | "source_changed"; message: string; remoteVersion?: string };
 // Observations are returned to this user only, never saved as approval or evaluation evidence.
@@ -33,13 +34,27 @@ export async function observeResource(e: Entity, binding: NmgrBinding | undefine
       const project = (await f5.request(`/projects/${encodeURIComponent(id)}`, "GET"))?.project;
       if (project?.id !== id || !Array.isArray(project.config?.scanners)) throw new Error("Invalid project response");
       if (e.imported?.f5) {
+        if (!["live", "draft"].includes(project.deploymentStatus)) return changed();
         const normalize = (rows: Record<string, unknown>[], keys: string[]) => rows.map(row => JSON.stringify(Object.fromEntries(keys.map(key => [key, row[key]])))).sort();
         const equal = (left: Record<string, unknown>[], right: Record<string, unknown>[], keys: string[]) => JSON.stringify(normalize(left, keys)) === JSON.stringify(normalize(right, keys));
         const info = e.imported.f5;
         if (!equal(info.scannerBindings, project.config.scanners, ["id", "version", "direction", "enabled", "blocking", "mode", "force"]) ||
           !equal(info.packageBindings, project.config.packages ?? [], ["id", "version", "enabled"]) || info.deploymentStatus !== project.deploymentStatus) return changed();
       }
-      const refs = Object.values(binding?.publishedRefs ?? {}).map(ref => ref.f5);
+      const pinned = binding?.released ? binding.publishedRefs : binding?.evaluatedRefs ?? binding?.publishedRefs;
+      const refs = Object.values(pinned ?? {}).flatMap(ref => ref.members ?? (ref.f5 ? [ref.f5] : []));
+      if (!e.imported && b && (b.projectPurpose || binding?.released)) {
+        if (project.deploymentStatus !== (binding?.released ? "live" : "draft") ||
+            binding?.released && b.projectPurpose !== "DEPLOYMENT") return changed();
+        if (binding?.released || binding?.validatedRunId) {
+          try { await verifyF5Profile(f5, project, refs); }
+          catch (error) {
+            if (error instanceof DeploymentError && error.code === "f5_binding_conflict") return changed();
+            throw error;
+          }
+        }
+        return result("available", "Backend resource readable");
+      }
       if (binding?.f5?.managedIds && project.config.scanners.filter((s: any) => s.enabled === true).length !== refs.length) return changed();
       if (refs.some(ref => !ref || project.config.scanners.filter((s: any) => s.id === ref.id).length !== 1 || !project.config.scanners.some((s: any) => ["id", "version", "enabled", "blocking", "mode"].every((key: string) => s[key] === (ref as Record<string, unknown>)[key])))) return changed();
       return result("available", "Backend resource readable");

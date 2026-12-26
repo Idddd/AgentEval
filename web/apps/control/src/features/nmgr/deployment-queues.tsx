@@ -1,4 +1,4 @@
-import { statusLabel } from "./status-label";
+import { lifecycleStatusLabel } from "./status-label";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { type Entity, type Kind, type Role } from "./model";
@@ -80,7 +80,7 @@ function Queue({
                   <span
                     className={`nm-badge ${status === "SIGNED OFF" ? "good" : ""}`}
                   >
-                    {statusLabel(item.status)}
+                    {lifecycleStatusLabel(item.status, item.kind)}
                   </span>
                 </td>
                 <td>{item.unit}</td>

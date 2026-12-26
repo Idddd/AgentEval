@@ -23,8 +23,9 @@ type DashboardProps = {
 export function LiveDashboard({ state, bindings, actor, headers, refresh, onCreate, onOpen }: DashboardProps) {
   const [unit, setUnit] = useState("All");
   const [expanded, setExpanded] = useState("");
-  const published = state.entities.filter(item => item.deployed != null && !isTerminalStatus(item.status)).map(deployedEntity);
-  const units = [...new Set([...state.entities.map(item => item.unit), ...published.map(item => item.unit)])].sort();
+  const available = state.entities.filter(item => item.imported?.available !== false);
+  const published = available.filter(item => item.deployed != null && !isTerminalStatus(item.status)).map(deployedEntity);
+  const units = [...new Set([...available.map(item => item.unit), ...published.map(item => item.unit)])].sort();
   const activeUnit = units.includes(unit) ? unit : "All";
   const visible = published.filter(item => activeUnit === "All" || item.unit === activeUnit);
   const profiles = visible.filter(item => item.kind === "Profile");

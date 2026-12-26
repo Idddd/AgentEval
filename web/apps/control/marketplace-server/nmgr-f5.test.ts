@@ -1,3 +1,4 @@
+import { DeploymentError } from "./diagnostics";
 import { assertOpenApiSchema } from "./test-utils/openapi";
 import { describe, expect, it } from "vitest";
 import { NmgrService, type NmgrDocument, type NmgrPersistence, type NmgrActor } from "./nmgr";
@@ -7,7 +8,7 @@ const tech: NmgrActor = { id: "tech", name: "Engineer", role: "IT Admin", unit: 
 const approver: NmgrActor = { id: "approver", name: "Reviewer", role: "User Admin", unit: "ISS" };
 const draft = { id: "f5-control", kind: "Guardrail", name: "F5 Control", description: "Block secrets", location: "ALL", mandatory: false, refs: [], attributes: { bu: "", agent: "", data: "" }, threshold: 5 };
 const config = { scannerType: "keyword", direction: "request", content: "secret", versionName: "v1", versionDescription: "review" };
-function fixture() {
+function fixture(nemo: import("./nmgr").NmgrRemote = { request: async () => { throw new Error("F5 must not call NeMo resources"); } }) {
   const saved = new Map<string, unknown>();
   const db: NmgrPersistence = { exclusive: fn => fn(), readDocument: async <T>(id: string) => structuredClone(saved.get(id)) as T | undefined, writeDocument: async (id, value) => { saved.set(id, structuredClone(value)); } };
   const calls: { path: string; method: string; body: any }[] = [];
@@ -20,13 +21,17 @@ function fixture() {
       if (method === "POST") { const id = crypto.randomUUID(); scanners.set(id, { id, name: body.name, config: body.config, direction: body.direction, availability: { global: false, projectIds: [] }, versionMeta: { id: crypto.randomUUID(), name: body.version.name, published: false } }); if (lostCreate) { lostCreate = false; throw new Error("timeout"); } return { id }; }
       const s = scanners.get(id!); if (!s) throw new Error("missing scanner");
       if (method === "PATCH" && action === "versions") s.versionMeta.published = body.published;
-      if (method === "PATCH" && action === "access") s.availability = body;
+      if (action === "access") throw new Error("Do not modify shared scanner access");
       return { scanner: structuredClone(s) };
     }
     if (resource === "projects") {
       if (action === "scanner-packages") {
         projects.get(id!).config.packages.push({ id: path.split("/").pop(), enabled: true });
         return {};
+      }
+      if (action === "scanners" && method === "POST") {
+        expect(scanners.has(path.split("/").pop()!)).toBe(true);
+        return { message: "Guardrail added to the project" };
       }
       if (action === "scanners") return { projectScanners: { forcedScanners: {},
         configs: Object.fromEntries(projects.get(id!).config.scanners.map((r: any) => [r.id, r])) } };
@@ -50,7 +55,6 @@ function fixture() {
     }
     throw new Error("undocumented path");
   } };
-  const nemo = { request: async (): Promise<any> => { throw new Error("F5 must not call NeMo resources"); } };
   const service = new NmgrService(db, "test", f5);
   const cmd = async (actor: NmgrActor, input: Record<string, unknown>) => { const result = await service.command(actor, { requestId: crypto.randomUUID(), expectedRevision: (await service.snapshot(actor)).revision, ...input }, nemo); assertOpenApiSchema("Workspace", result); return result; };
   const advance = async (id = draft.id) => {
@@ -81,7 +85,7 @@ describe("V2 F5 lifecycle", () => {
     expect((await f.advance()).jobs[draft.id]?.status).toBe("done");
     expect(writes).toBe(1);
   });
-  it("releases an F5 Guardrail whose acceptance came from Evaluate without a prior F5 Scanner", async () => {
+  it("requires provider acceptance before publishing the exact tested F5 revision", async () => {
     const f = fixture();
     await f.cmd(user, { type: "create", draft });
     await f.cmd(tech, { type: "action", id: draft.id, action: "implement", provider: "F5", config });
@@ -93,6 +97,12 @@ describe("V2 F5 lifecycle", () => {
       runId: "evaluate-f5-release", dataset: "Uploaded: cases.json", passed: true, status: "COMPLETED",
       cases: 1, results: [{ caseId: "case-1", passed: true }],
     });
+    await expect(f.cmd(user, { type: "action", id: draft.id, action: "request" })).rejects.toThrow();
+    expect(f.scanners.size).toBe(0);
+    await f.cmd(tech, { type: "evaluate", id: draft.id, dataset: "acceptance", cases: [
+      { input: "secret", expected: "block", phase: "input" }, { input: "hello", expected: "allow", phase: "input" }] });
+    const accepted = await f.advance();
+    expect(accepted.bindings["f5-control@1"]?.validatedRunId).toBe(accepted.state.entities[0]?.runs[0]?.id);
     await f.cmd(user, { type: "action", id: draft.id, action: "request" });
     await f.cmd(approver, { type: "action", id: draft.id, action: "approve" });
     await f.cmd(tech, { type: "action", id: draft.id, action: "deploy" });
@@ -105,7 +115,7 @@ describe("V2 F5 lifecycle", () => {
     expect(released.bindings[`${draft.id}@1`]).toMatchObject({ released: true,
       publishedVersion: scanner.versionMeta.id,
       f5: { scannerId: scanner.id, versionId: scanner.versionMeta.id } });
-    expect(f.calls.some(call => call.path === "/projects")).toBe(false);
+    expect(f.calls.some(call => call.path === "/projects")).toBe(true);
   });
 
   it("evaluates, approves and publishes an exact Scanner then pins it in a Project", async () => {
@@ -139,7 +149,22 @@ describe("V2 F5 lifecycle", () => {
     expect(evaluated.state.entities.find(e => e.id === "f5-profile")?.runs[0]?.report?.guardrailBreakdown).toEqual([
       { guardrailId: draft.id, name: "F5 Control", total: 2, passed: 2, failed: 0, errors: 0 },
     ]);
-    await f.cmd(user, { type: "action", id: "f5-profile", action: "request" });
+    // A concurrent Guardrail release cannot silently change what the approver signs.
+    const v1 = evaluated.bindings["f5-control@1"]!.f5!.versionId;
+    await f.cmd(user, { type: "revise", draft: { ...draft, description: "Revised control" } });
+    await f.cmd(tech, { type: "action", id: draft.id, action: "implement", provider: "F5", config: { ...config, versionName: "v2" } });
+    await f.cmd(tech, { type: "evaluate", id: draft.id, dataset: "v2 acceptance", cases: [
+      { input: "secret", expected: "block", phase: "input" }, { input: "hello", expected: "allow", phase: "input" }] });
+    await f.advance();
+    await f.cmd(user, { type: "action", id: draft.id, action: "request" });
+    await f.cmd(approver, { type: "action", id: draft.id, action: "approve" });
+    await f.cmd(tech, { type: "action", id: draft.id, action: "deploy" });
+    const next = await f.advance();
+    const v2 = next.bindings["f5-control@2"]!.f5!.versionId;
+    expect(v2).toBeTruthy();
+    expect(v2).not.toBe(v1);
+    const requested = await f.cmd(user, { type: "action", id: "f5-profile", action: "request" });
+    expect(requested.bindings["f5-profile@1"]!.publishedRefs![draft.id]!.policyVersion).toBe(v1);
     await f.cmd(approver, { type: "action", id: "f5-profile", action: "approve" });
     expect((await f.service.snapshot(user)).state.entities.find(e => e.id === "f5-profile")?.deployed).toBeNull();
     await f.cmd(tech, { type: "action", id: "f5-profile", action: "deploy" });
@@ -151,13 +176,47 @@ describe("V2 F5 lifecycle", () => {
     expect(project.config.scanners).toEqual([{ id: scanner.id, version: scanner.versionMeta.id, enabled: true, blocking: true, mode: "block" }]);
     expect(scanner.name).toBe("F5 Control");
     expect(project.name).toBe("F5 Control");
-    expect(project.friendlyId).toBe("mp-f5-profile-v1");
-    expect([...f.projects.values()].filter(item => item.friendlyId === "mp-f5-profile-v1")).toHaveLength(1);
+    expect(project.friendlyId).toMatch(/^mp-f5-profile-v1-[a-z0-9]+$/);
+    expect(project.id).toBe(evaluated.bindings["f5-profile@1"]!.f5!.evaluationProjectId);
+    expect(project.deploymentStatus).toBe("live");
+    expect([...f.projects.values()].filter(item => item.name === "F5 Control")).toHaveLength(1);
     expect([...f.projects.values()].some(p => p.name === "F5 Control (Marketplace check)" && /^mp-f5-control-v1-[a-z0-9]+$/.test(p.friendlyId))).toBe(true);
     expect(scanner.availability.global).toBe(false);
-    expect(scanner.availability.projectIds).toContain(project.id);
+    expect(scanner.availability.projectIds).toEqual([]);
+    expect(f.calls).toContainEqual(expect.objectContaining({
+      method: "POST", path: `/projects/${project.id}/scanners/${scanner.id}`,
+    }));
     expect(f.calls.some(c => c.method === "DELETE")).toBe(false);
   });
+  it("returns inaccessible external rules to draft without modifying their access or importing the abandoned sandbox", async () => {
+    const f = fixture();
+    const scanner = { id: crypto.randomUUID(), name: "Private external rule", direction: "request",
+      availability: { global: false, projectIds: [] }, versionMeta: { id: crypto.randomUUID(), name: "v1", published: true } };
+    f.scanners.set(scanner.id, scanner);
+    const request = f.f5.request;
+    f.f5.request = async (path, method, body) => {
+      if (path.startsWith("/scanners?")) return { items: [scanner] };
+      if (path.startsWith("/ui/scanners?") || path.startsWith("/scanner-packages?")) return { items: [] };
+      if (path.endsWith("/versions")) return { versions: [scanner.versionMeta] };
+      return request(path, method, body);
+    };
+    const catalog = await f.service.importF5Resources(tech);
+    const external = catalog.state.entities.find(e => e.imported?.remoteId === scanner.id)!;
+    await expect(f.cmd(approver, { type: "action", id: external.id, action: "decommission" })).rejects.toThrow(/managed in F5/);
+    const id = "restricted-profile";
+    const profile = { ...draft, id, kind: "Profile", refs: [external.id] };
+    await f.cmd(user, { type: "create", draft: profile });
+    await f.cmd(user, { type: "action", id, action: "request-evaluation" });
+    await f.cmd(tech, { type: "evaluate", id, dataset: "private", cases: [{ input: "secret", expected: "block", phase: "input" }] });
+    const result = await f.advance(id);
+    expect(result.jobs[id]).toMatchObject({ status: "failed", canCorrect: true, message: expect.stringContaining("f5_external_access_required") });
+    expect(result.state.entities.find(e => e.id === id)?.status).toBe("DRAFT");
+    expect(f.calls.some(c => c.method === "PATCH")).toBe(false);
+    await f.cmd(user, { type: "edit", draft: profile });
+    const refreshed = await f.service.importF5Resources(tech);
+    expect(refreshed.state.entities.filter(e => e.kind === "Profile")).toHaveLength(1);
+  });
+
   it("rejects mixed providers, source changes and F5 when disabled", async () => {
     const f = fixture(); await f.cmd(user, { type: "create", draft });
     await f.cmd(tech, { type: "action", id: draft.id, action: "implement", provider: "F5", config });
@@ -322,13 +381,14 @@ it("retains a second suite submitted during an F5 remote write and promotes it a
   release();
   await working;
   const final = await f.advance();
-  expect(f.scanners.size).toBe(2);
+  expect(f.scanners.size).toBe(1);
+  expect(f.projects.size).toBe(1);
   expect(final.state.entities[0]?.runs.map(run => run.dataset)).toEqual(["second secret", "first secret"]);
   expect(final.evaluationJobs?.[second.acceptedEvaluation!]?.runId).toBe(final.state.entities[0]?.runs[0]?.id);
   expect(final.evaluationJobs?.[first.acceptedEvaluation!]?.runId).toBe(final.state.entities[0]?.runs[1]?.id);
 });
 
-it.each(["exact", "extra", "missing"])("checks enabled defaults across isolated projects (%s)", async scenario => {
+it.each(["exact", "extra", "missing", "forced", "drift", "access", "manual-live", "lost-ack", "upgrade-lost-ack", "restart", "late-drift", "baseline"])("checks enabled defaults across isolated projects (%s)", async scenario => {
   const f = fixture();
   f.f5.localPackageMock = true;
   const packageId = crypto.randomUUID();
@@ -336,17 +396,36 @@ it.each(["exact", "extra", "missing"])("checks enabled defaults across isolated 
   ids.forEach((id, i) => f.scanners.set(id, { id, packageId, name: "Default " + i, direction: "request",
     availability: { global: true, projectIds: [] }, versionMeta: { id: crypto.randomUUID(), name: "v2", published: true } }));
   const request = f.f5.request;
+  let releasing = false;
+  let promotions = 0;
   f.f5.request = async (path, method, body) => {
-    if (path.startsWith("/scanners?project=")) {
-      const params = new URL(path, "http://localhost").searchParams;
-      expect(params.get("projectScope")).toBe("enabled");
-      const project = f.projects.get(params.get("project")!);
-      const items = project.config.scanners;
-      if (project.deploymentStatus === "deployed") {
-        if (scenario === "extra") return { items: [...items, { id: ids[3] }] };
-        if (scenario === "missing") return { items: items.slice(1) };
+    if (path.startsWith("/ui/scanners?")) return { items: [] };
+    if (path.startsWith("/scanners?project=")) throw new Error("Unverified listing route");
+    if (releasing && path.startsWith("/projects/") && method === "PATCH") {
+      promotions++;
+      expect(body).toEqual({ deploymentStatus: "live" });
+      const response = await request(path, method, body);
+      if (scenario === "lost-ack" || (scenario === "upgrade-lost-ack" && promotions === 3))
+        throw new Error("Project updated but response lost");
+      return response;
+    }
+    if (releasing && path.startsWith("/projects/") && !path.endsWith("/scanners")) {
+      const response = await request(path, method, body);
+      if (scenario === "manual-live") response.project.deploymentStatus = "live";
+      if (scenario === "access") response.project.memberIds = ["another-user"];
+      if (scenario === "drift" || (scenario === "late-drift" && response.project.deploymentStatus === "live"))
+        response.project.config.scanners[0].mode = "audit";
+      return response;
+    }
+    if (releasing && path.startsWith("/projects/") && path.endsWith("/scanners")) {
+      const response = await request(path, method, body);
+      const configs = response.projectScanners.configs;
+      if (scenario === "forced") response.projectScanners.forcedScanners[ids[3]!] = {};
+      if (Object.keys(configs).length) {
+        if (scenario === "extra") configs[ids[3]!] = { ...Object.values<any>(configs)[0], id: ids[3] };
+        if (scenario === "missing") delete configs[Object.keys(configs)[0]!];
       }
-      return { items };
+      return response;
     }
     if (path.startsWith("/scanners?")) return { items: [{ id: packageId, name: "Preset", scannerIds: ids }],
       packagedScanners: Object.fromEntries(f.scanners) };
@@ -364,22 +443,65 @@ it.each(["exact", "extra", "missing"])("checks enabled defaults across isolated 
     expect((await f.advance(id)).jobs[id]?.status).toBe("done");
     await f.cmd(user, { type: "action", id, action: "request" });
     await f.cmd(approver, { type: "action", id, action: "approve" });
+    releasing = true;
     await f.cmd(tech, { type: "action", id, action: "deploy" });
+    if (scenario === "baseline") {
+      const doc = (await f.db.readDocument<NmgrDocument>("nmgr:test"))!;
+      doc.jobs[id]!.f5!.promotion!.previous = 99;
+      await f.db.writeDocument("nmgr:test", doc);
+    }
+    if (scenario === "restart") {
+      // Restore the durable intent as if the process died after the remote PATCH.
+      const doc = (await f.db.readDocument<NmgrDocument>("nmgr:test"))!;
+      doc.jobs[id]!.inflight = true;
+      doc.jobs[id]!.leaseUntil = 1;
+      f.projects.get(doc.bindings[id + "@1"]!.f5!.projectId!).deploymentStatus = "live";
+      await f.db.writeDocument("nmgr:test", doc);
+      const reconciled = await f.cmd(tech, { type: "reconcile", id });
+      expect(reconciled.state.entities.find(e => e.id === id)).toMatchObject({ status: "DEPLOYED", deployed: 1 });
+      expect(promotions).toBe(0);
+      return;
+    }
+    if (scenario === "baseline") {
+      await expect(f.cmd(tech, { type: "advance", id })).rejects.toThrow(/baseline changed/);
+      expect(promotions).toBe(0);
+      return;
+    }
     const final = await f.advance(id);
+    if (scenario === "lost-ack") {
+      expect(final.jobs[id]).toMatchObject({ phase: "f5-profile-verify", status: "uncertain" });
+      expect(final.state.entities.find(e => e.id === id)?.deployed).toBeNull();
+      const reconciled = await f.cmd(tech, { type: "reconcile", id });
+      expect(reconciled.state.entities.find(e => e.id === id)).toMatchObject({ status: "DEPLOYED", deployed: 1 });
+      await expect(f.cmd(tech, { type: "reconcile", id })).rejects.toThrow(/complete/);
+      expect(promotions).toBe(1);
+      return;
+    }
+    releasing = false;
     const status = final.state.entities.find(e => e.id === id)?.status;
-    if (scenario !== "exact") {
+    if (scenario !== "exact" && scenario !== "upgrade-lost-ack") {
       expect(status).toBe("SIGNED OFF");
       expect(final.jobs[id]?.status).not.toBe("done");
+      expect(final.state.entities.find(e => e.id === id)?.deployed).toBeNull();
+      expect(promotions).toBe(scenario === "late-drift" ? 1 : 0);
       return;
     }
     expect(status).toBe("DEPLOYED");
   }
-  const deployed = [...f.projects.values()].filter(project => project.deploymentStatus === "deployed");
+  const snapshot = await f.service.snapshot(tech);
+  const deployed = ["profile-a", "profile-b"].map(id => {
+    const binding = snapshot.bindings[id + "@1"]!.f5!;
+    expect(binding.projectPurpose).toBe("DEPLOYMENT");
+    expect(binding.evaluationProjectId).toBeTruthy();
+    expect(binding.projectId).toBe(binding.evaluationProjectId);
+    return f.projects.get(binding.projectId!);
+  });
+  expect([...f.projects.values()].every(p => p.deploymentStatus === "live")).toBe(true);
   for (const project of deployed) expect(project.config.packages).toEqual([{ id: packageId, enabled: true }]);
   expect(deployed.map(project => project.config.scanners.map((m: any) => m.id)))
     .toEqual([ids.slice(0, 2), ids.slice(2, 3)]);
   const [a, b] = deployed;
-  const before = structuredClone(b);
+  const before = structuredClone(b), baseline = structuredClone(a);
   const id = "profile-a";
   const refs = [ids[0], ids[2]].map(remote => catalog.state.entities.find(e => e.imported?.remoteId === remote)!.id);
   await f.cmd(user, { type: "revise", draft: { ...draft, id, name: id, kind: "Profile", refs } });
@@ -387,13 +509,200 @@ it.each(["exact", "extra", "missing"])("checks enabled defaults across isolated 
   await f.cmd(tech, { type: "evaluate", id, dataset: "revision", cases: [
     { input: "secret", expected: "block", phase: "input" }, { input: "hello", expected: "allow", phase: "input" }] });
   expect((await f.advance(id)).jobs[id]?.status).toBe("done");
-  expect(a.config.scanners.map((r: any) => r.id)).toEqual(ids.slice(0, 2));
+  const sandbox = (await f.service.snapshot(tech)).bindings["profile-a@2"]!.f5!;
+  expect(sandbox.projectPurpose).toBe("EVALUATION");
+  expect(sandbox.projectId).not.toBe(a.id);
+  expect(a).toEqual(baseline);
   await f.cmd(user, { type: "action", id, action: "request" });
   await f.cmd(approver, { type: "action", id, action: "approve" });
   await f.cmd(tech, { type: "action", id, action: "deploy" });
-  expect((await f.advance(id)).jobs[id]?.status).toBe("done");
-  expect(a.config.scanners.map((r: any) => r.id)).toEqual([ids[0], ids[2]]);
+  releasing = true;
+  const promoted = await f.advance(id);
+  if (scenario === "upgrade-lost-ack") {
+    expect(promoted.jobs[id]).toMatchObject({ phase: "f5-profile-verify", status: "uncertain" });
+    const refreshed = await f.service.importF5Resources(tech);
+    expect(refreshed.state.entities.filter(e => e.kind === "Profile")).toHaveLength(2);
+    expect(refreshed.state.entities.find(e => e.id === id)).toMatchObject({ deployed: 1, version: 2, status: "SIGNED OFF" });
+    expect(refreshed.bindings["profile-a@1"]!.f5!.projectId).toBe(a.id);
+    expect(refreshed.bindings["profile-a@2"]!.f5!.projectPurpose).toBe("EVALUATION");
+    await expect(f.cmd(tech, { type: "advance", id })).rejects.toThrow(/reconcile/i);
+    expect((await f.cmd(tech, { type: "reconcile", id })).jobs[id]?.status).toBe("done");
+  } else expect(promoted.jobs[id]?.status).toBe("done");
+  expect(promotions).toBe(3);
+  releasing = false;
+  expect(a).toEqual(baseline);
+  expect(f.projects.get(sandbox.projectId!).config.scanners.map((r: any) => r.id)).toEqual([ids[0], ids[2]]);
+  const updated = await f.service.importF5Resources(tech);
+  expect(updated.bindings["profile-a@2"]!.f5).toMatchObject({ projectId: sandbox.projectId, projectPurpose: "DEPLOYMENT", evaluationProjectId: sandbox.projectId });
+  expect(updated.state.entities.find(e => e.id === id)).toMatchObject({ deployed: 2, version: 2, status: "DEPLOYED" });
+  expect(updated.bindings["profile-a@1"]!.f5!.projectId).toBe(a.id);
+  expect(updated.state.entities.filter(e => e.kind === "Profile")).toHaveLength(2);
+  expect([...f.projects.values()].every(p => p.deploymentStatus === "live")).toBe(true);
+  expect(f.projects.size).toBe(3);
   expect(b).toEqual(before);
-  expect(f.calls.filter(call => call.method === "PATCH" && call.path === "/projects/" + a.id).at(-1)?.body.config)
-    .toEqual({ scanners: [{ id: ids[1], enabled: false, version: "v2" }, { id: ids[2], enabled: true, version: "v2" }] });
+  expect(f.calls.filter(call => call.method === "PATCH" && call.path === "/projects/" + sandbox.projectId).at(-1)?.body)
+    .toEqual({ deploymentStatus: "live" });
+});
+
+it.each(["config", "evidence", "version"])("refuses a changed %s after approval", async field => {
+  const f = fixture();
+  const result = await evaluate(f);
+  expect(result.state.entities[0]!.runs[0]!.scores?.overall?.accuracy).toBe(1);
+  await f.cmd(user, { type: "action", id: draft.id, action: "request" });
+  await f.cmd(approver, { type: "action", id: draft.id, action: "approve" });
+  const doc = await f.db.readDocument<any>("nmgr:test");
+  const entity = doc.state.entities[0];
+  if (field === "config") entity.config.content = "modified after review";
+  if (field === "evidence") entity.runs[0].evidence.results[0].passed = false;
+  if (field === "version") doc.bindings[draft.id + "@1"].f5.versionId = crypto.randomUUID();
+  await f.db.writeDocument("nmgr:test", doc);
+  await expect(f.cmd(tech, { type: "action", id: draft.id, action: "deploy" })).rejects.toThrow(/validation/);
+  expect(f.calls.some(c => c.path.includes("/versions/"))).toBe(false);
+});
+
+describe("V3 Guardrail provider review", () => {
+  function both() {
+    let policy: any;
+    return fixture({ async request(path, method, body: any) {
+      const id = path.split("/")[2];
+      if (path.endsWith("/definition")) {
+        if (method === "PUT") {
+          expect(body.expectedRevision).toBe(policy?.revision ?? 0);
+          policy = { id, revision: body.expectedRevision + 1, definition: body.definition };
+        }
+        return structuredClone(policy);
+      }
+      if (path.endsWith("/publish")) return { id, version: "nemo-v1" };
+      if (path.includes("/test-runs")) return {
+        id: "nemo-acceptance-" + policy.revision, policyId: id, revision: policy.revision, status: "passed",
+        results: policy.definition.tests.map((c: { id: string }) => ({ caseId: c.id, passed: true, actualDecision: "block" })),
+      };
+      throw new Error("Unexpected request " + path);
+    } });
+  }
+  const id = draft.id, key = id + "@1";
+  const primary = { type: "action", id, action: "implement", config };
+  const suite = { type: "evaluate", id, dataset: "acceptance", cases: [{ input: "secret", expected: "block", phase: "input" }, { input: "hello", expected: "allow", phase: "input" }] };
+  async function compare(f: ReturnType<typeof both>) {
+    await f.cmd(user, { type: "create", draft });
+    const configured = await f.cmd(tech, primary);
+    expect(configured.state.entities[0]?.evaluationProviders).toEqual(["NeMo", "F5"]);
+    const accepted = await f.cmd(tech, suite);
+    const again = await f.cmd(tech, suite);
+    expect(again.acceptedEvaluation).toBe(accepted.acceptedEvaluation);
+    const result = await f.advance();
+    expect(result.state.entities[0]!.runs).toHaveLength(2);
+    expect(result.evaluationJobs?.[accepted.acceptedEvaluation!]?.runId).toBe(result.bindings[key]?.validatedRunId);
+    return result;
+  }
+  it.each(["NeMo", "F5"] as const)("pins the chosen %s implementation through approval, restart and release", async provider => {
+    const f = both();
+    const second = await compare(f);
+    const current = second.bindings[key]!.validatedRunId!;
+    const initialId = second.state.entities[0]!.runs[1]!.id;
+    expect(second.state.entities[0]?.providerCandidates).toEqual([{ provider: "F5", runId: current }, { provider: "NeMo", runId: initialId }]);
+    const request = { type: "action", action: "request", id };
+    await expect(f.cmd(user, request)).rejects.toThrow(/Select a provider/);
+    await expect(f.cmd(user, { ...request, provider: "NeMo", reviewRunId: current })).rejects.toThrow(/Select a provider/);
+    const reviewRunId = provider === "F5" ? current : initialId;
+    const approved = await f.cmd(user, { ...request, provider, reviewRunId });
+    expect(approved.state.entities[0]).toMatchObject({ provider, status: "SIGNOFF REQUESTED", config: { content: "secret" } });
+    expect(approved.state.entities[0]?.runs.find(run => run.id === reviewRunId)?.selectedProvider).toBe(provider);
+    const restored = await new NmgrService(f.db, "test", f.f5).snapshot(approver);
+    expect(restored.bindings[key]?.validatedRunId).toBe(reviewRunId);
+    await f.cmd(approver, { type: "action", action: "approve", id });
+    await f.cmd(tech, { type: "action", action: "deploy", id });
+    const result = await f.advance();
+    expect(result.state.entities[0]).toMatchObject({ status: "DEPLOYED", deployed: 1, provider });
+    expect(result.bindings[key]?.released).toBe(true);
+    expect(f.calls.some(c => c.method === "PATCH" && c.path.includes("/versions"))).toBe(provider === "F5");
+    await expect(f.cmd(tech, { ...primary, reviewRunId })).rejects.toThrow();
+  });
+  it("keeps the NeMo draft identity when requirements change after a dual evaluation", async () => {
+    const f = both();
+    const old = (await compare(f)).state.entities[0]!.providerCandidates!;
+    await f.cmd(user, { type: "edit", draft: { ...draft, description: "Also block secrets in support messages" } });
+    await f.cmd(tech, primary);
+    await f.cmd(tech, suite);
+    const updated = await f.advance();
+    expect(updated.state.entities[0]?.providerCandidates).toHaveLength(2);
+    for (const choice of old) {
+      await expect(f.cmd(user, { type: "action", id, action: "request", provider: choice.provider, reviewRunId: choice.runId }))
+        .rejects.toThrow(/Select a provider/);
+    }
+  });
+  it("requires the author and current report, invalidates both options and preserves review history", async () => {
+    const f = both();
+    const current = (await compare(f)).bindings[key]!.validatedRunId;
+    const reject = { type: "action", id, action: "return-to-tech", reviewRunId: current, reason: "Cover output" };
+    await expect(f.cmd(tech, reject)).rejects.toThrow(/original author/);
+    await expect(f.cmd(user, { ...reject, reason: " " })).rejects.toThrow(/reason/);
+    await expect(f.cmd(user, { ...reject, reviewRunId: "old" })).rejects.toThrow(/current/);
+    const returned = await f.cmd(user, reject);
+    expect(returned.state.entities[0]).toMatchObject({ status: "DRAFT", sourcePending: true });
+    expect(returned.state.entities[0]?.runs[0]?.selectionFailure).toBe("Cover output");
+    expect(returned.bindings[key]?.validatedRunId).toBeUndefined();
+    await f.cmd(tech, primary);
+    await f.cmd(tech, suite);
+    const fresh = await f.advance();
+    expect(fresh.state.entities[0]?.providerCandidates).toHaveLength(2);
+    expect(fresh.state.entities[0]?.providerCandidates?.some(c => c.runId === current)).toBe(false);
+  });
+});
+
+describe("Workspace F5 trash", () => {
+  it("purges only owned resources in dependency order, retaining the backup after a partial failure", async () => {
+    const f = fixture();
+    await evaluate(f);
+    const archived = await f.cmd(user, { type: "action", id: draft.id, action: "cancel" });
+    expect(archived.state.entities[0]!.cleanup).toEqual({ f5: 2, nemo: 0, busy: false, partial: false, unverified: false });
+    expect(f.projects.size).toBe(1);
+    expect(f.scanners.size).toBe(1);
+    const purge = { type: "purge", ids: [draft.id] };
+    await expect(f.cmd(user, purge)).rejects.toThrow(/deleteUpstream/);
+    await expect(f.cmd(approver, { ...purge, deleteUpstream: true })).rejects.toThrow(/responsible/);
+    const [project] = [...f.projects.values()], [scanner] = [...f.scanners.values()];
+    scanner.vendored = false;
+    const before = f.f5.request.bind(f.f5), deleted: string[] = [];
+    let referenced = true;
+    f.f5.request = async (path, method = "GET", body) => {
+      const [, collection, id] = path.split("/");
+      if (path === "/ui/scanners/" + scanner.id + "/projects") return { projects: referenced ? [{ id: "other" }] : [] };
+      const store = collection === "projects" ? f.projects : f.scanners;
+      if (id && !store.has(id)) {
+        const error = new DeploymentError("f5", "f5_http_404", "missing", [], 404);
+        error.upstream = { httpStatus: 404, contentType: "application/json", message: collection === "projects" ? "Project not found" : "Guardrail not found" };
+        throw error;
+      }
+      if (method === "DELETE") {
+        expect((await f.service.snapshot(user)).state.entities[0]!.cleanup?.busy).toBe(true);
+        await expect(f.cmd(user, { type: "restore", id: draft.id })).rejects.toThrow(/progress/);
+        deleted.push(path); store.delete(id!); return {};
+      }
+      return before(path, method, body);
+    };
+    await expect(f.cmd(user, { ...purge, deleteUpstream: true })).rejects.toThrow(/project references/);
+    expect(deleted).toEqual(["/projects/" + project.id]);
+    const pending = await f.service.snapshot(user);
+    expect(pending.state.entities[0]).toMatchObject({ canManageTrash: true, cleanup: { f5: 1, busy: false, partial: true } });
+    referenced = false;
+    const retry = { ...purge, requestId: crypto.randomUUID(), expectedRevision: pending.revision, deleteUpstream: true };
+    expect((await f.cmd(user, retry)).state.entities).toEqual([]);
+    expect((await f.cmd(user, retry)).state.entities).toEqual([]);
+    expect(deleted).toEqual(["/projects/" + project.id, "/scanners/" + scanner.id]);
+    expect(f.scanners.size).toBe(0);
+    expect(f.projects.size).toBe(0);
+  });
+
+  it("cannot purge a manually reconciled scanner by treating a matching name as ownership", async () => {
+    const f = fixture();
+    f.loseCreate();
+    await evaluate(f);
+    const [remoteId] = [...f.scanners.keys()];
+    await f.cmd(tech, { type: "reconcile", id: draft.id, remoteId });
+    await f.advance();
+    const archived = await f.cmd(user, { type: "action", id: draft.id, action: "cancel" });
+    expect(archived.state.entities[0]!.cleanup).toMatchObject({ f5: 1, unverified: true });
+    expect((await f.db.readDocument<NmgrDocument>("nmgr:test"))!.creations![draft.id]!.map(x => x.kind)).toEqual(["Profile"]);
+  });
 });

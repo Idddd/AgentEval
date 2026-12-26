@@ -16,7 +16,9 @@ V3 加载工作区后，F5 导入独立在后台执行；“Refresh backend stat
 | Project | Configure Profiles 列表和详情 |
 | Project 直接 Scanner 引用 | `item.imported.f5.scannerBindings[]`；保留 ID、version、direction、enabled、blocking、mode、force |
 | Project 包引用 | `packageBindings[]` 保留 ID、版本及启用状态；仅凭包引用不推断成员已启用 |
-| Project 部署状态 | `item.imported.f5.deploymentStatus` 原样显示；不伪造 Profile 发布版本、审批或运行状态 |
+| Profile 状态 | F5 已部署或至少一条 GR 明确启用时显示 Deployed，否则显示 Draft。仅关联包不算启用。原始 `deploymentStatus` 仅在 Backend details 中显示。 |
+| GR 状态 | 默认和自定义 GR 的当前版本已发布时显示 Deployed。界面状态不改变发布权限、审批记录或流量接入状态。 |
+| 适用范围 | Location、BU/SU、Agent type、Data type 缺失时分别默认 ALL。保留已有范围，Control Unit 权限不变。 |
 
 导入项只读，在 F5 修改后重新刷新。已由 Marketplace 管理的记录不覆盖本地业务需求、审批、评测、任务和冻结绑定。旧连接的导入项保留在数据库，但在更换 F5 URL 后隐藏，避免混淆实例。可见资源按当前控制单元及现有 Tech 权限范围返回。Guardrails 统一显示单条规则，Profiles 展示引用。
 
@@ -26,7 +28,19 @@ Project 引用的历史版本不会自动升级。停用、没有读取权限或
 
 ## 按项目选择默认规则
 
-本机模拟服务通过 `node scripts/mock-f5.mjs` 启动，监听 127.0.0.1 的 18098 端口，状态保存在 .dsh-run。仅本地模拟部署会写入 deploymentStatus。其他服务默认只读导入预置规则。仅在确认目标实例的项目级选择语义后，将服务端 F5_PROJECT_RULE_SELECTION_URL 设置为对应的 F5_API_URL。切换到其他地址不会继承此权限。
+本机模拟服务通过 `node scripts/mock-f5.mjs` 启动，默认监听 127.0.0.1 的 18098 端口。指定其他 `MOCK_F5_PORT` 时，模拟数据按端口分别保存在 .dsh-run。仅在确认目标实例的项目级选择语义后，将服务端 F5_PROJECT_RULE_SELECTION_URL 设置为对应的 F5_API_URL。切换到其他地址不会继承此权限。
+
+### UAT 项目和版本
+
+| 项目用途 | Workspace 行为 |
+| --- | --- |
+| EXTERNAL | 目录同步只读取原件。原生 live 或明确启用至少一条 GR 的 Profile 显示 Deployed，不据此推断 Workspace 已审批或业务流量已切换。 |
+| EVALUATION | 评测时创建独立的 draft 项目。按版本固定 GR，保存沙箱 ID，重新同步目录时过滤评测项目。 |
+| DEPLOYMENT | 签批后由 Tech 首次部署到单独的 draft 项目。后续版本沿用正式项目 ID。核对正式项目启用的 GR、版本和模式后，Workspace 才将受管版本置为 Deployed。 |
+
+UAT 的部署不向 F5 写入 live 或 deployed。若托管项目已在外部转为 live，暂停更新并核实环境。Workspace 的 Deployed 表示配置已生效，业务路由需独立确认。
+
+从导入详情选择 **Create managed draft** 会创建独立记录。Profile 预选能确认已经启用且当前可用的 GR，提交前应复核版本。Guardrail 只复制需求，Tech 需重新配置。外部规则无访问权限时须由原管理方授权或更换规则。自建草稿可由原作者取消，签批或部署后由审批人退役。两者均保留归档记录，不会删除或停用远端资源。
 
 - [Project PATCH](https://docs.aisecurity.f5.com/operations/patch_projects_project.html) 按 UAT 样例增量更新 config.scanners。先独立关联缺少的 Package，按 ID 发送变更项，包含 enabled 和版本名称。关闭必须显式发送 false，未提交项保持原样。回读 projectScanners.configs 时核对版本 UUID、启用范围和阻断设置，发现强制规则或未知启用项时暂停发布。修订版先独立评测，审批后更新原托管项目。
 - 发布前后核对配置。按 [Get guardrails](https://docs.aisecurity.f5.com/operations/get_scanners.html) 使用 project 和 projectScope=enabled 回读启用集合，额外或缺少规则都阻止标记成功。added 展示已添加包的全部成员，不能用于判定全部开启。

@@ -9,6 +9,8 @@
 
 `GET /api/nmgr/connection` 返回 `connectionRevision`，后续请求可通过 `X-Marketplace-Connection` 携带它，后端连接变化后旧请求返回 409。原 `/api/nmgr/workspace`、`/commands`、配置和探测接口全部保留，内置 V3 继续作为兼容客户端。新接口与旧接口共用身份、数据库、权限、工作流、幂等和 NeMo/F5 adapter。
 
+切换评测服务使用同源 `PUT /api/nmgr/connection`，将 `evaluationMode` 和 `connectionRevision` 放入 JSON 请求体。切换影响整个 Workspace，数据库和 NeMo、F5 保留当前连接。权限、返回字段和异常处理见[评测模式切换指南](integration-api.md#切换-workspace-评测模式)。
+
 ## 其他前端直接调用 Marketplace API
 
 浏览器跨源调用只支持严格 V3 的 `/api/nmgr/v1/*`。在部署的 Helm values 中配置 Marketplace 自身地址和允许调用 API 的前端来源，例如：
@@ -25,7 +27,7 @@ marketplace:
 
 在仓库外的部署配置中填入实际地址，保留已有数据库和 NeMo 凭据配置。直接配置环境变量或使用 Docker Compose 时，`MARKETPLACE_ALLOWED_BROWSER_ORIGINS` 的值为 JSON 数组。前端来源包含协议、主机和非默认端口。
 
-Tech 可从 Marketplace 自身域名打开 `/v3/guardrails#connection`，进入 **Advanced settings → Allowed browser origins**。用已映射的 Tech 用户 Token 读取当前配置，逐行编辑并保存。保存列表会替换部署列表，保存空列表会关闭跨源访问。**Restore deployment origins** 重新启用部署列表。保存值按工作区存入 Marketplace 数据库，不需要修改 Helm 或重启服务。
+Tech 可从 Marketplace 自身域名打开 `/v3/guardrails#connection`，进入 **Advanced settings → Allowed browser origins**。`evaluationModeOnly=true` 时页面只提供评测模式设置，此时可由同源管理端调用 `/api/nmgr/connection/allowed-origins`。用已映射的 Tech 用户 Token 读取当前配置，逐行编辑并保存。保存列表会替换部署列表，保存空列表会关闭跨源访问。**Restore deployment origins** 重新启用部署列表。保存值按工作区存入 Marketplace 数据库，不需要修改 Helm 或重启服务。
 
 外部前端使用用户 Bearer Token 调用资源 API。网关转发 `OPTIONS`、`Origin` 和 `Authorization`，并保留 Marketplace 的 CORS 响应头。使用 Marketplace 同源网关转发 `/api` 时可保留空白名单。
 
@@ -54,22 +56,22 @@ F5 真实目录导入新增 `POST /api/nmgr/v1/integrations/f5/imports`（请求
 | 新建 | `POST /guardrails`、`POST /profiles` | `draft` 不传 kind；新建 Guardrail 需求等待 Tech 配置源 |
 | 编辑草稿 | `PUT /guardrails/{id}`、`PUT /profiles/{id}` | 提交完整可编辑 draft，不是任意字段 PATCH；id/kind 由路径确定 |
 | 创建新业务版本 | `POST /guardrails/{id}/revisions`、`POST /profiles/{id}/revisions` | 保留既有发布版本，复用原工作流 |
-| Tech 保存实施配置 | `POST /guardrails/{id}/implementation` | `provider` 和 `config`；权限和源不可变规则仍由业务层校验 |
+| Tech 保存实施配置 | `POST /guardrails/{id}/implementation` | 提交 `config`，省略 `provider` 时自动匹配支持的平台，已部署的 Guardrail 保持原平台 |
 | 评测候选列表 | `GET /evaluation-candidates` | TEST READY / TEST PASSED / TEST FAILED 的 Guardrail |
-| 发起评测 | `POST /guardrails/{id}/evaluations` | `dataset/cases`；返回当前任务 |
+| 发起评测 | `POST /guardrails/{id}/evaluations`、`POST /profiles/{id}/evaluations` | 连接评测服务时传 `dataset` 和 `evaluation`，其中包含 `target`、`revision`、`dataset_id`、`dataset_version`。省略 `cases`，轮询返回的 `jobUrl` 并刷新资源查看其他候选 |
 | 评测历史 / 详情 | `GET /evaluations`、`GET /evaluations/{id}` | 真实保存的 runs/evidence；没有运行过则为空 |
-| 提交审批 | `POST /guardrails/{id}/approval-requests`、`POST /profiles/{id}/approval-requests` | 原作者提交；Profile 引用版本校验保持不变 |
+| 提交审批 | `POST /guardrails/{id}/approval-requests`、`POST /profiles/{id}/approval-requests` | 原作者提交。Guardrail 从 `providerCandidates` 选择 `provider` 和 `reviewRunId`。Profile 需要与当前修订及成员版本匹配的完整报告。V3 评测用例不匹配可送人工评审，执行错误、缺失或过期报告不可提交 |
 | Sign-Off 列表 | `GET /approval-requests?kind=Profile` 或 `kind=Guardrail` | 当前待审批资源；默认只返回 SIGNOFF REQUESTED |
 | 审批上下文 | `GET /approval-requests/{id}` | 当前资源版本和业务状态，不是历史审批单快照 |
 | 批准 / 拒绝 | `POST /approval-requests/{id}/approve`、`/reject` | 拒绝须填 reason；原有独立审批人校验不变 |
 | Deployment 列表 | `GET /deployments?kind=Profile` 或 `kind=Guardrail` | 当前 SIGNED OFF 和曾经发布的资源；结合 jobs 判断发布中/失败 |
 | 发布上下文 | `GET /deployments/{id}` | 当前实体、job、binding；不是不可变的部署历史记录 |
 | 发起发布 | `POST /guardrails/{id}/deployments`、`POST /profiles/{id}/deployments` | Tech 操作，保持审批和评测前置校验 |
-| 取消（签核前） | `POST /guardrails/{id}/cancel`、`POST /profiles/{id}/cancel` | 仅 User 可触发；只允许本地创建（非 imported）且状态在 SIGNED OFF 之前；软删除为 CANCELED，不可再流转 |
-| 退役（签核后） | `POST /guardrails/{id}/decommission`、`POST /profiles/{id}/decommission` | 仅 User Admin 可触发；只允许本地创建（非 imported）的 SIGNED OFF / DEPLOYED；软删除为 DECOMMISSIONED；Guardrail 仍被活动 Profile 引用时拒绝 |
+| 取消（签核前） | `POST /guardrails/{id}/cancel`、`POST /profiles/{id}/cancel` | 原作者取消尚未签核、没有在用版本的申请，进入 CANCELED |
+| 退役（签核后） | `POST /guardrails/{id}/decommission`、`POST /profiles/{id}/decommission` | 由 User Admin 退役已签核或有已部署版本的资源，进入 DECOMMISSIONED。活动 Profile 引用会阻止 GR 退役 |
 | Used by Profiles | Guardrail 详情 `usedByProfiles` | 只统计 `deployed` 的 Profile 引用；仅草稿引用不再返回 |
 | 任务列表 / 详情 | `GET /jobs`、`GET /jobs/{id}` | ID 是资源 ID，返回它当前任务，后续流程可能替换它 |
-| 推进 / 对账恢复 | `POST /jobs/{id}/advance`、`POST /jobs/{id}/reconcile` | 一次推进一步；GET 不会执行任务，没有自动后台 worker |
+| 推进 / 对账恢复 | `POST /jobs/{id}/advance`、`POST /jobs/{id}/reconcile` | 发布等常规任务逐步推进。连接 Evaluation 时由后端推进候选评测 |
 | Trace | `GET /audit-events` | 配置操作历史，非会话流量 trace |
 | Dashboard | `GET /dashboard/summary?unit=ISS` | 当前可见范围的发布数量及最近十分钟的扫描、放行、拦截、修改、错误和风险发现。省略 unit 查询全部可见单位 |
 | Dashboard 策略下钻 | `GET /dashboard/summary?detailProfile={profileId}` | 使用 Marketplace Profile ID，读取绑定的 NeMo Policy 执行次数、平均耗时、错误、命中和拦截 |
@@ -77,9 +79,26 @@ F5 真实目录导入新增 `POST /api/nmgr/v1/integrations/f5/imports`（请求
 | 提议或审批模式 | `POST /profiles/{id}/protection-mode` | User 提交 propose、mode、expectedGeneration、reason。同单位其他 User Admin 按 proposalId 提交 approve 或 reject。每个动作都传 requestId |
 | 导入 NeMo 已有资源 | `POST /integrations/nemo/imports` | body `{}`；同步执行，完成原子合并后 200；再刷新相应列表 |
 | 能力检查 | `GET /capabilities` | runtimeControl 支持已发布并绑定的 NeMo Profile。Measure、Feedback 和全局 Runner 监控仍不可用 |
-| Connection Settings | 原 `/api/nmgr/connection`、`/connection/test` | GET/POST/DELETE 配置状态，POST 独立探测 |
+| Connections | 同源 `/api/nmgr/connection`、`/api/nmgr/connection/test` | GET 查看模式与权限，PUT 单独切换评测模式。演示模式下可 POST 保存、DELETE 清除备用设置，或 POST 独立探测 |
 
 所有资源列表都只返回当前身份可见范围。外部导入资源可读，不开放修改、审批和发布。
+
+### 垃圾箱与上游清理
+
+以下路径均以 `/api/nmgr/v1` 为前缀。任何 UI 通过 Workspace 创建的记录都走相同流程。F5 / NeMo 内置和外部导入对象受保护。
+
+| 操作 | 接口 | 行为 |
+|---|---|---|
+| 移入垃圾箱 | `DELETE /guardrails/{id}` 或 `DELETE /profiles/{id}` | 请求体包含 `requestId` 和 `expectedRevision`。按角色执行取消或退役，保留上游资源和本地备份 |
+| 查看备份 | `GET /trash?kind=Guardrail` 或 `GET /trash?kind=Profile` | 用 `canManageTrash` 控制操作入口。`cleanup.nemo` 和 `cleanup.f5` 是剩余的上游资源数，可能包括多个版本和评测沙箱 |
+| 恢复 | `POST /guardrails/{id}/restore` 或 `POST /profiles/{id}/restore` | 传入新的 `requestId` 和当前 `expectedRevision`。恢复为新草稿，重新评测和签批。已删除的上游资源不会恢复 |
+| 永久清理 | `POST /trash/purge` | 传入已确认的 `ids` 数组（1 到 500 个、不重复）、`requestId` 和 `expectedRevision`。有上游创建凭证时还须显式传 `deleteUpstream: true` |
+
+永久清理前展示选中的记录、剩余数量及不可逆影响。服务端按上游创建回执核对原连接和资源身份，先清理项目与沙箱，再处理无引用的规则。`cleanup.unverified` 表示存在无法确认归属的绑定，清理后这些对象仍留在上游。名称相同或手工绑定均不足以认定所有权。退役后恢复再取消，仍由审批人管理备份。
+
+调用异常时重新读取垃圾箱。`cleanup.busy` 表示清理仍在进行。`cleanup.partial` 表示部分上游删除已经核实。已完成的操作不可回滚，剩余备份可在解决引用或连接问题后重新确认。重发相同请求时沿用原 `requestId`，重新确认后使用新的 `requestId` 和最新修订号。NeMo 历史版本可能继续引用规则，上游名称释放取决于提供方的删除语义。
+
+永久清理后保留审计与已删除 ID，防止旧请求作用于新资源。重建同名资源时使用新的 `requestId` 并省略 `draft.id`，由服务生成新 ID。
 
 ### Dashboard 数据口径
 

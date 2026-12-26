@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { connectionEnvironment, connectionOrigin } from "./nmgr-connection-config";
+import { connectionEnvironment, connectionOrigin, isUatEvaluationMock, withEvaluationMode } from "./nmgr-connection-config";
 import { nmgrConfiguration } from "./nmgr-api";
 import { rootCertificates } from "node:tls";
 import { databaseConfig } from "./storage/config";
@@ -9,6 +9,39 @@ const settings = {
   GUARD_API_TOKEN: "business-token",
   MARKETPLACE_DATABASE_URL: "postgres://app:password@db.internal/marketplace",
 };
+it("derives built-in evaluation only from the available switch and saved mode, without external settings", () => {
+  const request = new Request("https://ui.internal/api/nmgr/workspace");
+  const deployment = {
+    ...settings, MARKETPLACE_EVALUATION_MOCK_AVAILABLE: "true", MARKETPLACE_EVALUATION_URL: "https://eval.internal",
+    MARKETPLACE_EVALUATION_TOKEN: "real-token", MARKETPLACE_EVALUATION_PROJECT_ID: "real-project",
+    MARKETPLACE_EVALUATION_BINDINGS: "real-bindings", MARKETPLACE_EVALUATION_SCAN_TOKEN: "real-callback",
+    MARKETPLACE_EVALUATION_ALLOWED_URLS: "https://eval.internal",
+  };
+  expect(isUatEvaluationMock(deployment)).toBe(false);
+  expect(isUatEvaluationMock({ MARKETPLACE_EVALUATION_MODE: "mock" })).toBe(false);
+  expect(isUatEvaluationMock(withEvaluationMode({ ...deployment, MARKETPLACE_EVALUATION_MOCK_AVAILABLE: "false" }, "mock"))).toBe(false);
+  for (const mode of ["true", "false"]) {
+    const active = withEvaluationMode({ ...deployment, MARKETPLACE_V3_DEMO: mode }, "mock");
+    const effective = connectionEnvironment(request, active, { evaluationUrl: "https://eval.internal", evaluationTls: "verify" }, true);
+    expect(isUatEvaluationMock(effective)).toBe(true);
+    for (const suffix of ["URL", "TOKEN", "PROJECT_ID", "BINDINGS", "SCAN_TOKEN", "ALLOWED_URLS"])
+      expect(effective["MARKETPLACE_EVALUATION_" + suffix]).toBeUndefined();
+    expect(effective.GUARD_API_TOKEN).toBe(settings.GUARD_API_TOKEN);
+  }
+  expect(withEvaluationMode(deployment, "real")).toMatchObject(deployment);
+});
+
+it.each(["127.0.0.1", "127.0.0.2", "localhost", "localhost.", "[::1]"])(
+  "never uses the retired loopback Runner at %s for Real evaluation", host => {
+    const request = new Request("https://ui.internal/api/nmgr/workspace");
+    const url = "http://" + host + ":18097/api/v1/evaluations";
+    const effective = connectionEnvironment(request, { ...settings, MARKETPLACE_EVALUATION_URL: url });
+    expect(effective.MARKETPLACE_EVALUATION_URL).toBeUndefined();
+    expect(effective.MARKETPLACE_EVALUATION_OVERRIDE_INVALID).toBe("true");
+    expect(() => connectionEnvironment(request, settings, { evaluationUrl: url })).toThrow(/retired/);
+  },
+);
+
 it("uses only three inputs despite obsolete V1/V2 authoring, local actor and CRUD flags", () => {
   const effective = connectionEnvironment(
     new Request("https://ui.internal/api/nmgr/workspace"),

@@ -4,6 +4,7 @@ import { ConnectionField } from "./connection-field";
 import { ConnectionValueStatus } from "./connection-value-status";
 import { BrowserOriginsSettings } from "./browser-origins-settings";
 import type { ConnectionValues } from "./connection-values";
+import type { Role } from "./model";
 import { runtimeRequest } from "@/lib/runtime-request";
 import { downloadJson } from "@/lib/file-download";
 import "./connection-setup.css";
@@ -19,6 +20,9 @@ type Field =
   | "f5AdminIds"
   | "evaluationUrl";
 type Option = "databaseTls" | "caMode" | "f5Mode" | "nemoTls" | "f5Tls" | "evaluationTls";
+type EvaluationMode = "real" | "mock";
+const evaluationModes = { real: "Real Evaluation", mock: "Mock Evaluation" };
+const mockNotice = "Results are simulated without scanning samples. Provider drafts and deployments still use your F5 and NeMo connections.";
 type Probe = "nemoUrl" | "nemoToken" | "databaseUrl" | "f5Url" | "f5Token" | "evaluationUrl";
 const probeFields: Record<Probe, Array<Field | Option>> = {
   nemoUrl: ["nemoUrl", "nemoTls", "caMode", "caPem"],
@@ -44,8 +48,11 @@ type Status = {
   connectionRevision?: string;
   manualConfiguration?: boolean;
   persistence?: string;
-  advanced?: Partial<Record<Option, string>> & { evaluationExecutionMode?: "real" | "mock" };
+  advanced?: Partial<Record<Option, string>>;
   evaluationLogs?: EvaluationLog[];
+  evaluationMock?: boolean;
+  evaluationMockAvailable?: boolean;
+  evaluationModeOnly?: boolean;
   evaluationPolicy?: { manualSetup?: boolean; deploymentUrl: "missing" | "invalid" | "configured"; approvedAlternates: number; invalidAlternates: number; tokenPinned: boolean };
 };
 const fields: Array<{ key: Field; label: string; hint: string }> = [
@@ -114,15 +121,20 @@ const emptyOptions: Record<Option, string> = {
   caMode: "",
   f5Mode: "",
 };
+const readSettings = (role?: Role) => runtimeRequest<Status>("/api/nmgr/connection", {
+  cache: "no-store", credentials: "same-origin", ...(role && { headers: { "X-Marketplace-Role": role } }),
+});
 
 export function ConnectionSetup({
   initialError = "",
+  roleHeader,
   onConnected,
   onRetry,
   onCancel,
   retryLabel = "Retry",
 }: {
   initialError?: string;
+  roleHeader?: Role | undefined;
   onConnected: () => void;
   onRetry: () => void;
   onCancel?: () => void;
@@ -134,8 +146,9 @@ export function ConnectionSetup({
   const [error, setError] = useState(initialError);
   const [testing, setTesting] = useState<Probe | null>(null);
   const [savingEvaluation, setSavingEvaluation] = useState<"save" | "restore" | "mode" | null>(null);
-  const [modeChoice, setModeChoice] = useState<"real" | "mock" | null>(null);
-  const activeMode = status?.advanced?.evaluationExecutionMode ?? "real";
+  const [pendingMode, setPendingMode] = useState<EvaluationMode | null>(null);
+  const [modeError, setModeError] = useState("");
+  const [modeSaved, setModeSaved] = useState(false);
   const [backupAction, setBackupAction] = useState<"export" | "import" | null>(null);
   const [backupNotice, setBackupNotice] = useState("");
   const backupInput = useRef<HTMLInputElement>(null);
@@ -143,9 +156,19 @@ export function ConnectionSetup({
   const [values, setValues] = useState(emptyValues),
     [options, setOptions] = useState(emptyOptions);
   const working = busy || !!testing || !!savingEvaluation || !!backupAction;
+  const showConnections = !!status && !status.evaluationModeOnly;
+  // For authenticated sessions the server has already checked the current account.
+  const canSwitch = status?.evaluationMockAvailable === true && typeof status.evaluationMock === "boolean"
+    && (status.evaluationModeOnly || roleHeader === "IT Admin");
+  const activeMode: EvaluationMode = status?.evaluationMock ? "mock" : "real";
+  const selectedMode = pendingMode ?? activeMode;
+  const modeChanged = canSwitch && selectedMode !== activeMode;
+  const otherEdits = Object.values({ ...values, ...options }).some(value => !!value);
+  const disabled = working || loading || !showConnections || status.manualConfiguration === false || modeChanged;
+  const modeDisabled = working || loading || !canSwitch || !status?.connectionRevision;
   useEffect(() => {
     let active = true;
-    runtimeRequest<Status>("/api/nmgr/connection", { cache: "no-store" })
+    readSettings(roleHeader)
       .then((value) => {
         if (active) setStatus(value);
       })
@@ -158,9 +181,9 @@ export function ConnectionSetup({
     return () => {
       active = false;
     };
-  }, []);
+  }, [roleHeader]);
   async function apply(remove = false) {
-    if (working) return;
+    if (disabled) return;
     setBusy(true);
     setError("");
     try {
@@ -177,7 +200,7 @@ export function ConnectionSetup({
               body: JSON.stringify(
                 Object.fromEntries(
                   Object.entries({ ...values, ...options }).filter(
-                    ([key, value]) => key !== "evaluationUrl" && !!value.trim(),
+                    ([key, value]) => key !== "evaluationUrl" && !(status?.evaluationMock && key === "evaluationTls") && !!value.trim(),
                   ),
                 ),
               ),
@@ -198,14 +221,20 @@ export function ConnectionSetup({
   async function refreshStatus() {
     setLoading(true);
     setResults({});
+    setPendingMode(null);
+    setModeError("");
+    setModeSaved(false);
     try {
-      setStatus(await runtimeRequest<Status>("/api/nmgr/connection", { cache: "no-store" }));
+      setStatus(await readSettings(roleHeader));
       setError("");
-    } catch (error) { setError(error instanceof Error ? error.message : "Could not read configuration status."); }
+    } catch (error) {
+      setStatus(null);
+      setError(error instanceof Error ? error.message : "Could not read configuration status.");
+    }
     finally { setLoading(false); }
   }
   async function test(target: Probe) {
-    if (working) return;
+    if (disabled || (target === "evaluationUrl" && status?.evaluationMock)) return;
     setTesting(target);
     setResults(current => ({ ...current, [target]: undefined }));
     try {
@@ -222,42 +251,63 @@ export function ConnectionSetup({
       if (target === "evaluationUrl") {
         // Keep the test result even if refreshing the optional log fails.
         try {
-          const next = await runtimeRequest<Status>("/api/nmgr/connection", { cache: "no-store" });
+          const next = await readSettings(roleHeader);
           setStatus(next);
         } catch { /* The preceding result is still valid. */ }
       }
       setTesting(null);
     }
   }
-  async function updateEvaluation(action: "save" | "restore" | "mode" = "save") {
+  function clearEvaluationResult() {
+    setResults(({ evaluationUrl: _, ...otherResults }) => otherResults);
+  }
+  async function saveMode() {
+    if (modeDisabled || !modeChanged) return;
+    setSavingEvaluation("mode");
+    setModeError("");
+    try {
+      const updated = await runtimeRequest<Status>("/api/nmgr/connection", {
+        method: "PUT",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", ...(!status.evaluationModeOnly && roleHeader ? { "X-Marketplace-Role": roleHeader } : {}) },
+        body: JSON.stringify({ evaluationMode: selectedMode, connectionRevision: status.connectionRevision }),
+      });
+      if (updated.evaluationMock !== (selectedMode === "mock") || !updated.connectionRevision) {
+        throw new Error("Could not confirm the active evaluation mode. Refresh before trying again.");
+      }
+      setStatus(updated);
+      setPendingMode(null);
+      clearEvaluationResult();
+      if (otherEdits) setModeSaved(true);
+      else onConnected();
+    } catch (cause) {
+      setPendingMode(null);
+      if (cause instanceof Error && "status" in cause && (cause.status === 401 || cause.status === 403))
+        setStatus({ ...status, evaluationMockAvailable: false });
+      setModeError(cause instanceof Error ? cause.message : "Could not change the evaluation mode.");
+    } finally {
+      setSavingEvaluation(null);
+    }
+  }
+  async function updateEvaluation(action: "save" | "restore" = "save") {
     const restore = action === "restore";
-    if (working || (action === "save" && !values.evaluationUrl.trim())) return;
+    if (disabled || status?.evaluationMock || (action === "save" && !values.evaluationUrl.trim())) return;
     setSavingEvaluation(action);
-    setResults(current => {
-      const next = { ...current };
-      delete next.evaluationUrl;
-      return next;
-    });
+    clearEvaluationResult();
     try {
       const updated = await runtimeRequest<Status>("/api/nmgr/connection/evaluation", {
         method: restore ? "DELETE" : "POST",
         headers: { "Content-Type": "application/json", ...(status?.connectionRevision ? { "X-Marketplace-Connection": status.connectionRevision } : {}) },
-        ...(!restore ? { body: JSON.stringify(action === "mode" ? { evaluationExecutionMode: modeChoice } :
-          { evaluationUrl: values.evaluationUrl.trim(), ...(options.evaluationTls && { evaluationTls: options.evaluationTls }) }) } : {}),
+        ...(!restore ? { body: JSON.stringify({ evaluationUrl: values.evaluationUrl.trim(), ...(options.evaluationTls && { evaluationTls: options.evaluationTls }) }) } : {}),
       });
       setStatus(previous => ({ ...previous, ...updated }));
-      if (action === "mode") {
-        setModeChoice(null);
-        setResults(current => ({ ...current, evaluationUrl: { ok: true, message: modeChoice === "mock" ? "Mock execution enabled. Configurations and datasets stay live." : "Live execution enabled." } }));
-        return;
-      }
       setValues(current => ({ ...current, evaluationUrl: "" }));
       setOptions(current => ({ ...current, evaluationTls: "" }));
       setResults(current => ({ ...current, evaluationUrl: { ok: true, message: restore ? (status?.evaluationPolicy?.manualSetup ? "Saved Evaluate URL cleared." : "Saved fallback cleared. See the deployment URL below.") : "Evaluate URL verified and saved. It is now active for this workspace." } }));
     } catch (error) {
       setResults(current => ({ ...current, evaluationUrl: { ok: false, message: error instanceof Error ? error.message : "Evaluate settings could not be updated." } }));
     } finally {
-      try { setStatus(await runtimeRequest<Status>("/api/nmgr/connection", { cache: "no-store" })); }
+      try { setStatus(await readSettings(roleHeader)); }
       catch { /* Retain the response from the update. */ }
       setSavingEvaluation(null);
     }
@@ -293,7 +343,6 @@ export function ConnectionSetup({
       setBackupAction(null);
     }
   }
-  const disabled = working || loading || status?.manualConfiguration === false;
   const evaluationOverride = status?.values?.evaluationUrl;
   const field = (key: Field) => {
     const definition = fields.find((item) => item.key === key)!;
@@ -363,6 +412,8 @@ export function ConnectionSetup({
   ];
   const caMode = options.caMode || status?.advanced?.caMode;
   const f5Mode = options.f5Mode || status?.advanced?.f5Mode;
+  const showRealSettings = showConnections && !status.evaluationMock && !modeChanged;
+  if (!status && loading) return <p className="p-8" role="status">Loading connection settings…</p>;
   return (
     <main aria-label="Connection settings" className="nm-app nm-live-login nm-connection-login">
       <section className="nm-card nm-padding nm-live-panel">
@@ -379,12 +430,12 @@ export function ConnectionSetup({
           }}
           autoComplete="off"
         >
-          <fieldset className="nm-connection-group" aria-label="NeMo connection">
+          {showConnections && <fieldset className="nm-connection-group" aria-label="NeMo connection">
             {field("nemoUrl")}
             {choice("nemoTls", "NeMo certificate verification", tlsChoices)}
             {field("nemoToken")}
-          </fieldset>
-          <fieldset className="nm-connection-group" aria-label="F5 connection">
+          </fieldset>}
+          {showConnections && <fieldset className="nm-connection-group" aria-label="F5 connection">
             {choice("f5Mode", "F5 integration", [
               ["disabled", "Disabled — NeMo only"],
               ["enabled", "Enabled"],
@@ -398,11 +449,34 @@ export function ConnectionSetup({
               <ConnectionValueStatus value={status?.values?.f5Url} />
               <ConnectionValueStatus value={status?.values?.f5Token} />
             </>}
-          </fieldset>
-          <fieldset className="nm-connection-group" aria-label="Independent Evaluate">
-            {field("evaluationUrl")}
-            {choice("evaluationTls", "Evaluate certificate verification", tlsChoices)}
-            {status?.manualConfiguration !== false && <>
+          </fieldset>}
+          {status && <fieldset className="nm-connection-group" aria-label="Independent Evaluate">
+            {canSwitch ? <fieldset className="nm-connection-mode">
+              <legend>Evaluation mode</legend>
+              <div className="nm-connection-mode-choices">
+                {(["real", "mock"] as const).map(mode => <label key={mode}>
+                  <input type="radio" name="evaluationMode" value={mode} checked={selectedMode === mode}
+                    disabled={modeDisabled} onChange={() => {
+                      setPendingMode(mode === activeMode ? null : mode);
+                      setModeError("");
+                      setModeSaved(false);
+                    }} />
+                  {evaluationModes[mode]}
+                </label>)}
+              </div>
+              <p className="nm-muted">Applies to everyone in this workspace. Real Evaluation settings are retained.</p>
+              {(activeMode === "mock" || selectedMode === "mock") && <p role="note">{mockNotice}</p>}
+              {modeChanged && <p role="status">{evaluationModes[activeMode]} remains active until you save the mode.</p>}
+              {modeSaved && otherEdits && <p role="status" className="nm-connection-configured">Mode saved. Other edits are still unsaved.</p>}
+              <Button type="button" size="sm" disabled={modeDisabled || !modeChanged} onClick={() => void saveMode()}>
+                {savingEvaluation === "mode" ? "Saving mode…" : "Save evaluation mode"}
+              </Button>
+            </fieldset> : status?.evaluationMock ? <p role="note"><strong>Mock Evaluation</strong> · {mockNotice}</p>
+              : status.evaluationModeOnly && <p role="note">Real Evaluation</p>}
+            {modeError && <p role="alert" className="nm-connection-error nm-connection-value-error">{modeError}</p>}
+            {showRealSettings && field("evaluationUrl")}
+            {showRealSettings && choice("evaluationTls", "Evaluate certificate verification", tlsChoices)}
+            {showRealSettings && status?.manualConfiguration !== false && <>
               {status?.evaluationPolicy && !status.evaluationPolicy.manualSetup && <p className="nm-muted">
                 Deployment Evaluate URL {status.evaluationPolicy.deploymentUrl} · {status.evaluationPolicy.approvedAlternates} approved fallback addresses
                 {status.evaluationPolicy.invalidAlternates ? ` · ${status.evaluationPolicy.invalidAlternates} invalid entries` : ""}
@@ -420,22 +494,7 @@ export function ConnectionSetup({
                 </Button>}
               </div>
             </>}
-            {status?.manualConfiguration !== false && <>
-              <label className="nm-connection-option">Evaluation execution mode
-                <select aria-label="Evaluation execution mode" value={modeChoice ?? activeMode} disabled={disabled}
-                  onChange={event => { setModeChoice(event.target.value as "real" | "mock"); setResults({}); }}>
-                  <option value="real">Live · Run on Evaluate</option>
-                  <option value="mock">Mock · Simulate runs and reports</option>
-                </select>
-              </label>
-              <p className="nm-muted">Configurations, datasets and uploads use the live Evaluate service in both modes. Mock results cannot approve a Guardrail. This setting applies to everyone using this connection.</p>
-              <div className="nm-actions">
-                <Button type="button" variant="outline" size="sm" disabled={disabled || !modeChoice || modeChoice === activeMode}
-                  onClick={() => void updateEvaluation("mode")}>{savingEvaluation === "mode" ? "Saving mode…" : "Save execution mode"}</Button>
-                <span className="nm-muted">Active mode · {activeMode === "mock" ? "Mock" : "Live"}</span>
-              </div>
-            </>}
-            {status?.manualConfiguration !== false && <details className="nm-evaluation-log">
+            {showRealSettings && status.manualConfiguration !== false && <details className="nm-evaluation-log">
               <summary>Evaluate activity log{status?.evaluationLogs?.length ? ` · ${status.evaluationLogs.length}` : ""}</summary>
               {!status?.evaluationLogs?.length ? <p className="nm-muted">No events on this server yet.</p> : <ul aria-label="Evaluate activity">
                 {status.evaluationLogs.map((entry, index) => <li key={`${entry.requestId}:${index}`}>
@@ -447,11 +506,11 @@ export function ConnectionSetup({
                 </li>)}
               </ul>}
             </details>}
-          </fieldset>
-          <fieldset className="nm-connection-group" aria-label="Database connection">
+          </fieldset>}
+          {showConnections && <fieldset className="nm-connection-group" aria-label="Database connection">
             {field("databaseUrl")}
-          </fieldset>
-          <details className="nm-connection-advanced">
+          </fieldset>}
+          {showConnections && <details className="nm-connection-advanced">
             <summary>Advanced settings</summary>
             <div className="nm-connection-form">
               {field("workspaceId")}
@@ -466,8 +525,8 @@ export function ConnectionSetup({
               {caMode === "custom" && field("caPem")}
               {status?.manualConfiguration === false && <BrowserOriginsSettings />}
             </div>
-          </details>
-          {status?.manualConfiguration === true && <fieldset className="nm-connection-group" aria-label="Connection backup">
+          </details>}
+          {showConnections && status.manualConfiguration === true && <fieldset className="nm-connection-group" aria-label="Connection backup">
             <p className="nm-muted">Import replaces saved settings. Use the same encryption key.</p>
             <input ref={backupInput} hidden type="file" accept=".json,application/json" aria-label="Choose connection backup JSON"
               onChange={event => {
@@ -485,7 +544,7 @@ export function ConnectionSetup({
             </div>
             {backupNotice && <p role="status">{backupNotice}</p>}
           </fieldset>}
-          {status?.manualConfiguration === true && (
+          {showConnections && status.manualConfiguration === true && (
             <p className="nm-connection-note nm-muted">
               {status.persistence === "persistent"
                 ? "Saved settings apply to everyone on this instance."
@@ -493,9 +552,9 @@ export function ConnectionSetup({
             </p>
           )}
           <div className="nm-actions">
-            <Button type="submit" disabled={disabled}>
+            {showConnections && <Button type="submit" disabled={disabled}>
               {busy ? "Checking connection…" : "Save & connect"}
-            </Button>
+            </Button>}
             <Button
               type="button"
               variant="outline"
@@ -518,7 +577,7 @@ export function ConnectionSetup({
         </form>
         <div className="nm-connection-footer">
           <Button type="button" variant="ghost" size="sm" aria-label="Refresh configuration status" disabled={loading || working} onClick={() => void refreshStatus()}>Refresh</Button>
-          {status?.saved && (
+          {showConnections && status.saved && (
             <Button
               variant="ghost"
               disabled={disabled}
@@ -527,9 +586,9 @@ export function ConnectionSetup({
               Use deployment settings
             </Button>
           )}
-          <a href="/v2/guardrails" className="underline">
+          {showConnections && <a href="/v2/guardrails" className="underline">
             Open Mock workspace
-          </a>
+          </a>}
           <a href="/api/docs" className="underline">API documentation</a>
         </div>
       </section>

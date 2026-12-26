@@ -16,79 +16,6 @@ function request(query = "", method = "GET", role = "IT Admin", site = origin) {
 }
 
 describe("independent Guardrail evaluation", () => {
-  it("keeps live catalog and datasets, isolates mock history and never records simulated evidence", async () => {
-    const docs = new Map<string, unknown>();
-    const database = {
-      readDocument: async <T>(id: string) => docs.get(id) as T | undefined,
-      writeDocument: async (id: string, value: unknown) => { docs.set(id, value); },
-      exclusive: async <T>(fn: () => Promise<T>) => fn(),
-    };
-    const record = vi.fn();
-    const upstream = vi.fn<typeof fetch>(async input => {
-      const path = new URL(String(input)).pathname;
-      if (path.endsWith("/targets")) return Response.json({ items: [{ id: cfg.id }], total: 1 });
-      if (path.endsWith("/test-suite/config")) return Response.json(cfg);
-      throw new Error("Unexpected remote run or report request");
-    });
-    const invoke = async (extra = "", method = "GET", mode = "mock") => {
-      const req = new Request(`${origin}/api/nmgr/guardrail-evaluation?guardrail=local&version=1${extra}`, {
-        method, headers: { "Idempotency-Key": key },
-      });
-      const res = await guardrailEvaluation(req, { ...env, MARKETPLACE_V3_DEMO: "true", MARKETPLACE_EVALUATION_EXECUTION_MODE: mode },
-        () => ({ database, workspace: "test", provider: "NeMo", configurationRevision: 2, record }), upstream);
-      await assertOpenApiResponse(req, res);
-      return res.json();
-    };
-    expect(await invoke()).toMatchObject({ source: "mock", configurations: [{ id: cfg.id }], history: [] });
-    expect((await invoke("&target=test-suite")).setup.datasets[0]).toMatchObject({ id: "suite", version: 3 });
-    const start = () => invoke("&target=test-suite&revision=7:1&dataset_id=suite&dataset_version=3", "POST");
-    const first = (await start()).run;
-    expect(first.status).toBe("RUNNING");
-    expect((await start()).run.id).toBe(first.id);
-    const path = "&run=" + first.id;
-    const calls = upstream.mock.calls.length;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse(first.createdAt) + 4000);
-    try {
-      expect((await invoke(path)).run).toMatchObject({ status: "COMPLETED", completed: 10 });
-      expect((await invoke(path + "&report=true")).report).toMatchObject({ matched: 9, mismatches: 1, errors: 0 });
-    } finally { clock.mockRestore(); }
-    expect(upstream.mock.calls).toHaveLength(calls);
-    expect(record).not.toHaveBeenCalled();
-    expect((await invoke()).history).toHaveLength(1);
-    expect((await invoke("", "GET", "real")).history).toEqual([]);
-    expect((await invoke(path, "GET", "real")).error.code).toBe("evaluation_not_found");
-    expect(upstream.mock.calls.every(([, init]) => init?.method !== "POST")).toBe(true);
-  });
-  it("returns a labeled mock run and report when V3 has no Evaluate URL", async () => {
-    const docs = new Map<string, unknown>();
-    const database = {
-      readDocument: async <T>(id: string) => docs.get(id) as T | undefined,
-      writeDocument: async (id: string, value: unknown) => { docs.set(id, value); },
-      exclusive: async <T>(fn: () => Promise<T>) => fn(),
-    };
-    const upstream = vi.fn();
-    const invoke = async (q = "", method = "GET", workspace = "team") => {
-      const initial = request(q, method);
-      const req = new Request(initial.url.replace("/api/guardrail-", "/api/nmgr/guardrail-"), { method, headers: initial.headers });
-      const res = await guardrailEvaluation(req, { MARKETPLACE_V3_DEMO: "true" }, () => ({ workspace, provider: "NeMo", database }), upstream);
-      await assertOpenApiResponse(req, res);
-      return res.json();
-    };
-    const setup = await invoke();
-    expect(setup.source).toBe("mock");
-    const start = () => invoke("&revision=" + setup.setup.revision, "POST");
-    const { run } = await start();
-    expect((await start()).run).toEqual(run);
-    expect((await invoke()).history).toHaveLength(1);
-    expect((await invoke("&run=" + run.id)).run.status).toBe("COMPLETED");
-    expect((await invoke("&run=" + run.id + "&report=true"))).toMatchObject({ source: "mock", report: { total: 2, matched: 2 } });
-    expect((await invoke("&run=" + run.id, "GET", "other")).error.code).toBe("evaluation_not_found");
-    expect(upstream).not.toHaveBeenCalled();
-    const failing = vi.fn().mockRejectedValue(new Error("offline"));
-    const real = await guardrailEvaluation(request(), { ...env, MARKETPLACE_V3_DEMO: "true" }, () => ({ workspace: "team", database }), failing);
-    expect((await real.json()).error.code).toBe("evaluation_unreachable");
-  });
-
   it("pages the live catalog and scopes selected-suite runs to the workspace, Guardrail version and Evaluate project", async () => {
     const docs = new Map<string, unknown>();
     const database = {
@@ -96,8 +23,8 @@ describe("independent Guardrail evaluation", () => {
       writeDocument: async (id: string, value: unknown) => { docs.set(id, value); },
       exclusive: async <T>(fn: () => Promise<T>) => fn(),
     };
-    const selected = { ...cfg, execution_mode: "legacy", version: 1 };
-    const remoteRun = { ...run, execution_mode: "legacy", config_revision: selected.revision, snapshot: { target: { name: "Remote suite", version: 7 } } };
+    const selected = { ...cfg, version: 1 };
+    const remoteRun = { ...run, config_revision: selected.revision, snapshot: { target: { name: "Remote suite", version: 7 } } };
     const upstream = vi.fn<typeof fetch>(async (input, init) => {
       const url = new URL(String(input));
       if (url.pathname.endsWith("/targets")) return Response.json({ total: 2, items: [
@@ -115,7 +42,7 @@ describe("independent Guardrail evaluation", () => {
       const req = new Request(`${origin}/api/nmgr/guardrail-evaluation?guardrail=${guardrail}&version=${version}${extra}`, {
         method, headers: { "Idempotency-Key": key },
       });
-      const res = await guardrailEvaluation(req, { ...env, MARKETPLACE_EVALUATION_PROJECT_ID: project }, () => ({ database, workspace, provider: "NeMo" }), upstream);
+      const res = await guardrailEvaluation(req, { ...env, MARKETPLACE_EVALUATION_PROJECT_ID: project }, () => ({ database, workspace, provider: "F5" }), upstream);
       await assertOpenApiResponse(req, res);
       return res.json();
     };
@@ -124,6 +51,9 @@ describe("independent Guardrail evaluation", () => {
     expect((await invoke("&revision=7:1", "POST")).error.code).toBe("evaluation_target_required");
     expect((await invoke("&target=test-suite&revision=old", "POST")).error.code).toBe("evaluation_changed");
     const start = () => invoke("&target=test-suite&revision=7:1", "POST");
+    selected.execution_mode = "legacy";
+    expect((await start()).error.code).toBe("evaluation_provider_mismatch");
+    selected.execution_mode = "guardrail";
     expect((await start()).run).toMatchObject({ target: cfg.id, targetVersion: 7, targetName: "Remote suite" });
     await start();
     const writes = upstream.mock.calls.filter(([, init]) => init?.method === "POST");
@@ -244,6 +174,42 @@ it("lists enabled project endpoints and submits the exact selected provider and 
   expect((await invoke("POST", "&revision=7:1&provider=nemo+guardrail&guardrail_id=fixture")).status).toBe(202);
 });
 
+it("uses the pinned dataset for a single-dataset UAT configuration, preserves overrides and explains validation failures", async () => {
+  const docs = new Map<string, unknown>();
+  const database = { readDocument: async <T>(k: string) => docs.get(k) as T | undefined,
+    writeDocument: async (k: string, v: unknown) => { docs.set(k, v); }, exclusive: <T>(fn: () => Promise<T>) => fn() };
+  const revision = "4770:6/4762:6";
+  const config = { ...cfg, revision, datasets: [{ dataset_id: "ds-test", dataset_version: 4 }] };
+  const starts: unknown[] = [];
+  const fetcher = vi.fn<typeof fetch>(async (path, init) => {
+    if (String(path).endsWith("/config")) return Response.json(config);
+    expect(String(path)).toMatch(/targets\/test-suite\/runs$/);
+    starts.push(JSON.parse(String(init?.body)));
+    if (config.datasets.length === 1) return Response.json({ ...run, config_revision: revision,
+      guardrail_provider: "nemo guardrail", guardrail_instance_id: "nm-test-uat-1" });
+    return Response.json({ detail: [{ loc: ["body", "dataset_id"], type: "extra_forbidden", input: "private-input", msg: "secret" },
+      { loc: ["body", "secret"], type: "missing" }] }, { status: 422 });
+  });
+  const invoke = async () => {
+    const req = new Request(origin + "/api/nmgr/guardrail-evaluation?guardrail=local&version=1&target=test-suite&revision=4770%3A6%2F4762%3A6" +
+      "&dataset_id=ds-test&dataset_version=4&provider=nemo+guardrail&guardrail_id=nm-test-uat-1",
+      { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() } });
+    return guardrailEvaluation(req, env, () => ({ database, workspace: "test" }), fetcher);
+  };
+  const first = await invoke();
+  expect(first.status).toBe(202);
+  expect((await first.json()).run.dataset).toMatchObject({ id: "ds-test", version: 4 });
+  expect(starts).toEqual([{ config_revision: revision, provider: "nemo guardrail", guardrail_id: "nm-test-uat-1" }]);
+  config.datasets.push({ dataset_id: "other", dataset_version: 1 });
+  const rejected = await invoke();
+  expect(rejected.status).toBe(422);
+  const message = (await rejected.json()).error.message;
+  expect(message).toContain("dataset_id (unsupported field)");
+  expect(message).not.toMatch(/secret|private-input/);
+  expect(starts).toHaveLength(2);
+  expect(starts[1]).toMatchObject({ dataset_id: "ds-test", dataset_version: 4 });
+});
+
 it("uploads a JSON dataset to Evaluate, uses it for a run, and records the completed result", async () => {
   const docs = new Map<string, unknown>();
   const database = {
@@ -251,10 +217,11 @@ it("uploads a JSON dataset to Evaluate, uses it for a run, and records the compl
     writeDocument: async (id: string, value: unknown) => { docs.set(id, value); },
     exclusive: async <T>(fn: () => Promise<T>) => fn(),
   };
-  const configured = { ...cfg, benchmarks: [{ dataset_id: "suite", dataset_version: 3, name: "Suite" }] };
+  const configured = { ...cfg, benchmarks: [{ dataset_id: "suite", dataset_version: 3, name: "Privacy", dataset_name: "Suite" }] };
   const completed = { ...run, status: "COMPLETED", sample_count: 2, config_revision: "7:1", target_id: "test-suite", snapshot: { target: { version: 1, name: "Suite" } } };
   const report = { evaluation_id: "exp-b", status: "COMPLETED", total: 2, nextOffset: null,
-    overall: { TP: 2, TN: 0, FP: 0, FN: 0, errors: 0 },
+    overall: { TP: 1, TN: 1, FP: 0, FN: 0, errors: 0 },
+    benchmarks: [{ name: "Privacy", scope: "PII", metrics: { TP: 1, TN: 0, FP: 0, FN: 0 } }],
     results: [
       { caseid: "case-1", status: "PASS", guardrail_result: { http_status: 200, classifications: [{ expected: "unsafe", predicted: "unsafe" }] } },
       { caseid: "case-2", status: "PASS", guardrail_result: { http_status: 200, classifications: [{ expected: "safe", predicted: "safe" }] } },
@@ -274,17 +241,21 @@ it("uploads a JSON dataset to Evaluate, uses it for a run, and records the compl
       return Response.json(completed);
     }
     if (path.endsWith("/runs/eval-a")) return Response.json(completed);
-    if (path.includes("/reports/exp-b")) return Response.json(report);
+    if (path.includes("/reports/exp-b")) {
+      const offset = Number(new URL(String(input)).searchParams.get("offset"));
+      return Response.json({ ...report, results: report.results.slice(offset, offset + 1), nextOffset: offset ? null : 1 });
+    }
     throw new Error("Unexpected Evaluate request " + path);
   });
   const record = vi.fn(async (_value: unknown) => ({ recorded: true }));
+  let workspaceProvider = "F5";
   const invoke = (extra = "", method = "GET", body?: unknown) => guardrailEvaluation(
     new Request(`${origin}/api/nmgr/guardrail-evaluation?guardrail=local&version=1${extra}`, {
       method, headers: { "Idempotency-Key": key, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     }),
     env,
-    () => ({ workspace: "workspace", provider: "NeMo", database, configurationRevision: 2, record }) as any,
+    () => ({ workspace: "workspace", provider: workspaceProvider, database, configurationRevision: 2, record }) as any,
     upstream as typeof fetch,
   );
   const upload = await invoke("&target=test-suite&revision=7%3A1&action=dataset", "POST", {
@@ -305,7 +276,7 @@ it("uploads a JSON dataset to Evaluate, uses it for a run, and records the compl
   const setup = await (await invoke("&target=test-suite")).json();
   expect(setup.setup.datasets).toEqual(expect.arrayContaining([
     expect.objectContaining({ id: uploaded.id, version: 1, uploaded: true }),
-    expect.objectContaining({ id: "suite", version: 3 }),
+    expect.objectContaining({ id: "suite", version: 3, name: "Suite" }),
   ]));
   const start = await invoke(`&target=test-suite&revision=7%3A1&dataset_id=${uploaded.id}&dataset_version=1`, "POST");
   expect(start.status).toBe(202);
@@ -317,6 +288,7 @@ it("uploads a JSON dataset to Evaluate, uses it for a run, and records the compl
   expect(record).toHaveBeenCalledTimes(1);
   expect(record.mock.calls[0]![0]).toMatchObject({
     guardrail: "local", version: 1, configurationRevision: 2, runId: "eval-a",
+    snapshot: { schemaVersion: 1, overall: report.overall, benchmarks: report.benchmarks },
     dataset: "Uploaded: cases.json", passed: true, status: "COMPLETED", cases: 2,
     results: [{ caseId: "case-1", passed: true, actualDecision: "unsafe" }, { caseId: "case-2", passed: true, actualDecision: "safe" }],
   });

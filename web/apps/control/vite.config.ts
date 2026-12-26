@@ -9,6 +9,9 @@ export default defineConfig({
   server: {
     host: process.env.HOST || "0.0.0.0",
     port: Number(process.env.PORT) || 8080,
+    // Nitro replaces these trees during builds. Watching the generated files
+    // can terminate the Windows dev server with EBUSY when assets are copied.
+    watch: { ignored: ["**/.output/**", "**/.nitro/**"] },
   },
   resolve: {
     alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },

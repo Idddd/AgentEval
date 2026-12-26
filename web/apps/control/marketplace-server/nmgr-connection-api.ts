@@ -6,9 +6,13 @@ import {
   connectionEnvironment,
   connectionOrigin,
   connectionSettingsSchema,
+  evaluationModeSchema,
+  evaluationSwitchEnabled,
+  withEvaluationMode,
+  isUatEvaluationMock,
   type ConnectionSettings,
 } from "./nmgr-connection-config";
-import { closeNmgrDatabase, nmgrApi } from "./nmgr-api";
+import { checkEvaluationSwitch, closeNmgrDatabase, nmgrApi } from "./nmgr-api";
 import { databaseCacheKey } from "./storage/config";
 import { runtimeResponse } from "./guard-api";
 import { DeploymentError, diagnosticResponse } from "./diagnostics";
@@ -24,6 +28,13 @@ import { evaluationPolicyStatus } from "./evaluation-connection";
 
 const stores = new Map<string, ConnectionStore>();
 const locks = new WeakMap<ConnectionStore, Promise<unknown>>();
+const switching = new WeakSet<ConnectionStore>();
+const writers = new WeakMap<ConnectionStore, number>();
+const modeBusy = () => new DeploymentError("evaluation", "evaluation_mode_busy",
+  "Wait for the current operation to finish before switching Evaluation.", [], 409);
+async function activeDeployment(env: NodeJS.ProcessEnv, store: ConnectionStore) {
+  return withEvaluationMode(env, evaluationSwitchEnabled(env) ? await store.evaluationMode() : "real");
+}
 const revisionKey = randomBytes(32);
 type EvaluationAction = "test" | "save" | "restore" | "start";
 type EvaluationStage = "configuration" | "destination" | "network" | "upstream" | "response" | "completed";
@@ -35,7 +46,7 @@ const evaluationLogs = new WeakMap<ConnectionStore, EvaluationLog[]>();
 async function logEvaluation(store: ConnectionStore, action: EvaluationAction, response: Response, started: number) {
   const error = response.ok ? undefined : await response.clone().json().then(body => body?.error).catch(() => undefined);
   const code = typeof error?.code === "string" && /^[a-z0-9_]{1,96}$/.test(error.code) ? error.code as string : undefined;
-  const upstream = error?.details?.httpStatus;
+  const upstream = error?.details?.httpStatus ?? (code === "evaluation_rejected" ? 422 : undefined);
   const media = error?.details?.contentType;
   const upstreamStatus = Number.isInteger(upstream) && upstream >= 100 && upstream <= 599 ? upstream as number : undefined;
   const contentType = typeof media === "string" && /^[a-z0-9.+-]{1,40}\/[a-z0-9.+-]{1,48}$/.test(media) ? media : undefined;
@@ -53,7 +64,6 @@ async function logEvaluation(store: ConnectionStore, action: EvaluationAction, r
     durationMs: Math.round(performance.now() - started),
     requestId: response.headers.get("X-Request-ID") ?? nmgrRequestContext.getStore()?.requestId ?? randomUUID(),
     stage,
-    ...(response.ok && action === "start" && (await response.clone().json()).source === "mock" ? { message: "Mock evaluation completed." } : {}),
     ...(code ? { code } : {}),
     ...(code?.startsWith("evaluation_") && typeof error.message === "string" ? { message: error.message.slice(0, 600) } : {}),
     ...(upstreamStatus !== undefined ? { upstreamStatus } : {}),
@@ -101,7 +111,6 @@ function revision(env: NodeJS.ProcessEnv) {
         env.MARKETPLACE_NEMO_TLS,
         env.MARKETPLACE_F5_TLS,
         env.MARKETPLACE_EVALUATION_TLS,
-        env.MARKETPLACE_EVALUATION_EXECUTION_MODE,
         env.MARKETPLACE_WORKSPACE_ID,
         env.MARKETPLACE_F5_ENABLED,
         env.F5_API_URL,
@@ -109,6 +118,9 @@ function revision(env: NodeJS.ProcessEnv) {
         env.F5_API_TOKEN_FILE,
         env.F5_PROJECT_ADMIN_IDS,
         env.MARKETPLACE_EVALUATION_URL,
+        isUatEvaluationMock(env),
+        env.MARKETPLACE_EVALUATION_MOCK_AVAILABLE,
+        env.MARKETPLACE_EVALUATION_SCAN_TOKEN,
         env.MARKETPLACE_EVALUATION_TOKEN,
         env.MARKETPLACE_EVALUATION_PROJECT_ID,
         env.MARKETPLACE_EVALUATION_BINDINGS,
@@ -119,6 +131,9 @@ function revision(env: NodeJS.ProcessEnv) {
 function state(effective: NodeJS.ProcessEnv, saved: ConnectionSettings | null) {
   return {
     saved: !!saved,
+    evaluationMock: isUatEvaluationMock(effective),
+    evaluationMockAvailable: evaluationSwitchEnabled(effective),
+    evaluationModeOnly: evaluationSwitchEnabled(effective) && effective.MARKETPLACE_V3_DEMO === "false",
     configured: {
       nemoUrl: !!effective.GUARD_API_URL,
       nemoToken: !!(
@@ -143,7 +158,6 @@ function state(effective: NodeJS.ProcessEnv, saved: ConnectionSettings | null) {
       nemoTls: effective.MARKETPLACE_V3_DEMO === "true" ? effective.MARKETPLACE_NEMO_TLS : "verify",
       f5Tls: effective.MARKETPLACE_V3_DEMO === "true" ? effective.MARKETPLACE_F5_TLS : "verify",
       evaluationTls: effective.MARKETPLACE_V3_DEMO === "true" ? effective.MARKETPLACE_EVALUATION_TLS : "verify",
-      evaluationExecutionMode: effective.MARKETPLACE_V3_DEMO === "true" ? effective.MARKETPLACE_EVALUATION_EXECUTION_MODE : "real",
       databaseTls: effective.MARKETPLACE_DB_TLS === "true" ? "true" : "url",
       caMode: effective.MARKETPLACE_CONNECTION_CA_MODE || "deployment",
       f5Mode:
@@ -168,7 +182,7 @@ function assertRevision(request: Request, effective: NodeJS.ProcessEnv) {
     throw new DeploymentError(
       "runtime",
       "connection_changed",
-      "The shared demo connection changed. Reconnect before continuing; no command was sent to the new connection.",
+      "The shared connection changed. Refresh the page before continuing.",
       [],
       409,
     );
@@ -188,7 +202,7 @@ export async function v3RuntimeResponse(
 ) {
   try {
     const saved = await savedFor(env, store),
-      effective = connectionEnvironment(request, env, saved ?? {}, true);
+      effective = connectionEnvironment(request, await activeDeployment(env, store), saved ?? {}, true);
     const response = runtimeResponse(effective, true);
     if (!response.ok) return response;
     return json({ ...(await response.json()), ...state(effective, saved) });
@@ -219,7 +233,12 @@ async function handleNmgrRequest(
 ) {
   if (["/api/nmgr/connection", "/api/nmgr/connection/test", "/api/nmgr/connection/evaluation", connectionBackupPath].includes(new URL(request.url).pathname))
     return connectionApi(request, env, fetcher, store);
+  const write = evaluationSwitchEnabled(env) && !["GET", "OPTIONS", "HEAD"].includes(request.method);
+  if (write && switching.has(store))
+    return diagnosticResponse(modeBusy(), "evaluation", "nmgr.request", "Evaluation mode is changing.");
+  if (write) writers.set(store, (writers.get(store) ?? 0) + 1);
   try {
+    env = await activeDeployment(env, store);
     const saved = await savedFor(env, store),
       // Strict resource requests validate their browser origin and any CORS
       // preflight in nmgrApi. Other routes keep the same-origin boundary here.
@@ -242,7 +261,41 @@ async function handleNmgrRequest(
       "connection.request",
       "Connection settings are unavailable.",
     );
+  } finally {
+    if (write) writers.set(store, (writers.get(store) ?? 1) - 1);
   }
+}
+
+async function switchEvaluation(request: Request, env: NodeJS.ProcessEnv, fetcher: typeof fetch, store: ConnectionStore) {
+  if (!evaluationSwitchEnabled(env) || env.MARKETPLACE_V2_LOCAL_ACCESS === "true")
+    throw new DeploymentError("evaluation", "evaluation_switch_disabled", "Evaluation switching is disabled in this deployment.", [], 403);
+  if (!request.headers.get("content-type")?.startsWith("application/json"))
+    throw new DeploymentError("runtime", "connection_fields_invalid", "Provide JSON settings.", [], 415);
+  const raw = await request.text();
+  let payload: unknown;
+  try { if (raw.length <= 1024) payload = JSON.parse(raw); } catch { /* Invalid request below. */ }
+  const input = evaluationModeSchema.safeParse(payload);
+  if (!input.success)
+    throw new DeploymentError("evaluation", "evaluation_mode_invalid", "Choose Real or Mock and refresh the connection revision.", [], 422);
+  if (switching.has(store) || writers.get(store)) throw modeBusy();
+  switching.add(store);
+  try {
+    const saved = await savedFor(env, store);
+    const current = connectionEnvironment(request, await activeDeployment(env, store), saved ?? {}, true);
+    if (input.data.connectionRevision !== revision(current))
+      throw new DeploymentError("runtime", "connection_changed", "Connection settings changed. Refresh before switching.", [], 409);
+    const transport = connectionTransport(current, fetcher);
+    let access: Response;
+    try { access = await checkEvaluationSwitch(request, current, transport.fetcher); }
+    finally { await transport.close(); }
+    if (!access.ok) return access;
+    const mode = input.data.evaluationMode;
+    // Validate the next configuration locally before persisting it.
+    connectionEnvironment(request, withEvaluationMode(env, mode), saved ?? {}, true);
+    await store.saveEvaluationMode(mode);
+    console.info(JSON.stringify({ event: "evaluation_mode_saved", mode, actor: (await access.json()).actor.id }));
+    return connectionApi(new Request(request.url, { headers: request.headers }), env, fetcher, store);
+  } finally { switching.delete(store); }
 }
 
 export async function connectionApi(
@@ -261,6 +314,15 @@ export async function connectionApi(
   const finish = (response: Response) => evaluationAction ? logEvaluation(store, evaluationAction, response, started) : response;
   try {
     const origin = connectionOrigin(request, env);
+    if (request.method === "PUT" && path === "/api/nmgr/connection") {
+      if (request.headers.get("origin") !== origin)
+        throw new DeploymentError("origin", "origin_mismatch", "Switch Evaluation from the Workspace origin.", [], 403);
+      const next = (locks.get(store) ?? Promise.resolve()).catch(() => {}).then(() => switchEvaluation(request, env, fetcher, store));
+      locks.set(store, next.catch(() => {}));
+      return await next;
+    }
+    const deployment = env;
+    env = await activeDeployment(deployment, store);
     if (testing && request.method !== "POST") throw new DeploymentError("runtime", "connection_method_invalid", "Use POST to test a connection.", [], 405);
     if (backup) {
       if (env.MARKETPLACE_V3_DEMO === "false")
@@ -282,7 +344,17 @@ export async function connectionApi(
       const saved = await savedFor(env, store);
       const effective = connectionEnvironment(request, env, saved ?? {}, true);
       const result = state(effective, saved);
-      const values = connectionValues(effective, connectionEnvironment(request, env), saved);
+      if (result.evaluationModeOnly) {
+        const transport = connectionTransport(effective, fetcher);
+        try {
+          result.evaluationMockAvailable = (await checkEvaluationSwitch(request, effective, transport.fetcher, "inspect")).ok;
+        } finally { await transport.close(); }
+      } else if (result.demoRoleSwitching && result.evaluationMockAvailable) {
+        // Connection setup must work before a service identity is configured.
+        result.evaluationMockAvailable = request.headers.get("x-marketplace-role") === "IT Admin";
+      }
+      const values = connectionValues(effective, connectionEnvironment(request, env),
+        result.evaluationMock && saved ? { ...saved, evaluationUrl: undefined } : saved);
       for (const key of ["nemoToken", "f5Token"] as const)
         if (key !== "nemoToken" || effective.MARKETPLACE_NEMO_AUTH_MODE !== "password")
           result.configured[key] = values[key]!.effective.status === "loaded";
@@ -339,8 +411,8 @@ export async function connectionApi(
           input = Object.fromEntries(Object.entries(parsed.settings ?? {}).filter(([key]) => probeFields[target!].includes(key)));
         } else {
           input = connectionSettingsSchema.parse(payload);
-          if (evaluationOnly && ((!input.evaluationUrl && (!input.evaluationExecutionMode || input.evaluationTls || input.evaluationUrl !== undefined)) ||
-            Object.keys(input).some(key => !["evaluationUrl", "evaluationTls", "evaluationExecutionMode"].includes(key))))
+          if (evaluationOnly && (!input.evaluationUrl ||
+            Object.keys(input).some(key => !["evaluationUrl", "evaluationTls"].includes(key))))
             throw new Error("Expected Evaluate settings");
         }
       } catch (error) {
@@ -351,7 +423,7 @@ export async function connectionApi(
         throw new DeploymentError(
           "runtime",
           "connection_fields_invalid",
-          evaluationOnly ? "Provide an Evaluate URL with optional certificate verification, or an execution mode (real or mock)." : "Provide valid connection fields from this page. Workspace ID allows 1–24 lowercase letters, numbers or hyphens.",
+          evaluationOnly ? "Provide an Evaluate URL with optional certificate verification." : "Provide valid connection fields from this page. Workspace ID allows 1–24 lowercase letters, numbers or hyphens.",
           evaluationOnly ? ["MARKETPLACE_EVALUATION_URL"] : ["GUARD_API_URL", "GUARD_API_TOKEN", "MARKETPLACE_DATABASE_URL"],
           422,
         );
@@ -363,6 +435,7 @@ export async function connectionApi(
         throw new DeploymentError("origin", "origin_mismatch", "Configure and test Evaluate from the Marketplace origin.", undefined, 403);
     }
     const operation = async () => {
+      env = await activeDeployment(deployment, store);
       let saved: ConnectionSettings | null;
       try {
         saved = await store.read();
@@ -376,6 +449,10 @@ export async function connectionApi(
       }
       const previous = connectionEnvironment(request, env, saved ?? {}, true);
       assertRevision(request, previous);
+      if (isUatEvaluationMock(previous) && (evaluationOnly || target === "evaluationUrl" || input.evaluationUrl !== undefined || input.evaluationTls !== undefined))
+        throw new DeploymentError("evaluation", "evaluation_mock_pinned",
+          "Switch to Real to edit or test the external Evaluation connection.",
+          ["evaluationMode"], 409);
       const credentialSource = backup ? env : previous;
       if (evaluationOnly) {
         const candidate = { ...saved };
@@ -386,7 +463,6 @@ export async function connectionApi(
           candidate.evaluationUrl = input.evaluationUrl.trim();
           if (input.evaluationTls) candidate.evaluationTls = input.evaluationTls;
         }
-        if (input.evaluationExecutionMode) candidate.evaluationExecutionMode = input.evaluationExecutionMode;
         const effective = connectionEnvironment(request, env, candidate, !input.evaluationUrl);
         if (input.evaluationUrl) {
           const transport = connectionTransport(effective, fetcher);

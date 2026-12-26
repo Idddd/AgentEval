@@ -1,10 +1,10 @@
-# V3 demo connection defaults for v0.3.5.
+# V3 demo connection defaults for v0.3.6.
 # Deploy Marketplace only. Use existing NeMo and PostgreSQL (or MariaDB).
 replicaCount: 1
 fullnameOverride: marketplace-v2
 image:
   # Inherit the chart repository. Set repository only when using a verified mirror.
-  tag: "0.3.5"
+  tag: "0.3.6"
 openshift:
   enabled: true
   route:
@@ -14,6 +14,8 @@ openshift:
 marketplace:
   dataMode: live
   v2Live: true
+  # UAT makes both modes available in Connections. The initial mode is Real.
+  evaluationMockAvailable: true
   # Fill with the deployed NeMo Controller URL when configuring UAT.
   guardApiUrl: ""
   # If Ingress rewrites Host, pin the actual browser-facing Marketplace origin:
@@ -34,7 +36,7 @@ marketplace:
   # Optional existing PVC: retain shared manual fallbacks after Pod replacement.
   # connectionStorage:
   #   existingClaim: marketplace-connection-settings
-  # Optional. Set URL + Secret together to enable F5 in V2; no image rebuild needed.
+  # Optional. Set URL + Secret together to enable F5 in V3.
   f5ApiUrl: ""
   f5Secret: ""
   # Comma-separated F5 user IDs. Required by F5 when creating Projects with global/project tokens.

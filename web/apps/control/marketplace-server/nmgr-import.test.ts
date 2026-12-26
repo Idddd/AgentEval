@@ -50,6 +50,26 @@ it("does not commit incomplete discovery or replace managed records", async () =
   expect((await f.service.snapshot(actor)).revision).toBe(next.revision);
   expect(first.state.entities).toHaveLength(2);
 });
+it("keeps older NeMo bindings hidden after a provider switch, without hiding an unrelated policy with the same name", async () => {
+  const f = fixture();
+  await f.service.command(actor, { type: "create", requestId: crypto.randomUUID(), expectedRevision: 0,
+    draft: { id: "managed-gr", kind: "Guardrail", name: "Existing", description: "Protect secrets",
+      location: "ALL", mandatory: false, refs: [], attributes: { bu: "", agent: "", data: "" }, threshold: 5 } }, f.remote);
+  const doc = (await f.db.readDocument<NmgrDocument>())!;
+  const gr = doc.state.entities[0]!;
+  Object.assign(gr, { provider: "F5", sourceInstanceId: "source-a", version: 2, deployed: 2, status: "DEPLOYED" });
+  doc.bindings["managed-gr@1"] = { policyId: "policy-a", revision: 1 };
+  doc.bindings["managed-gr@2"] = { f5: { sourceId: "source-a", scannerId: "chosen" }, released: true };
+  await f.db.writeDocument("", doc);
+  f.responses["/policies"].items.push({ id: "external" });
+  f.responses["/policies"].count = 2;
+  f.responses["/policies/external/definition"] = { id: "external", revision: 1,
+    definition: { metadata: { id: "external", name: "Existing" }, rules: [] } };
+  const view = await f.service.importResources(actor, f.remote);
+  const guards = view.state.entities.filter(e => e.kind === "Guardrail");
+  expect(guards.map(e => e.imported?.remoteId ?? e.id)).toEqual(["managed-gr", "external"]);
+  expect(view.state.entities.find(e => e.kind === "Profile")?.refs).toEqual([]);
+});
 it("marks missing imports unavailable and retains unresolved remote references", async () => {
   const f = fixture(); await f.service.importResources(actor, f.remote);
   f.responses["/policies"] = { items: [], count: 0 };
@@ -89,7 +109,7 @@ it("rejects stale discovery if a newer import completed while it was reading NeM
   const older = f.service.importResources(actor, oldRemote); await reached;
   f.responses["/policies/policy-a/definition"].revision = 2;
   await f.service.importResources(actor, f.remote); release();
-  await expect(older).rejects.toThrow(/changed during import/);
+  await expect(older).rejects.toMatchObject({ status: 409, code: "nemo_import_conflict", message: expect.stringContaining("changed during import") });
   const result = await f.service.snapshot(actor); const policy = result.state.entities.find(e => e.kind === "Guardrail")!;
   expect(result.bindings[`${policy.id}@1`]?.revision).toBe(2);
 });

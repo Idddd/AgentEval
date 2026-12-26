@@ -36,21 +36,22 @@ const connectionSettings = {
   }),
   evaluationUrl: evaluationUrlField,
   evaluationTls: evaluationTlsField,
-  evaluationExecutionMode: field("Use real execution (default) or simulate only runs and reports while keeping live configurations and datasets.", evaluate),
 };
 const connectionState = {
   ...fields(connections, {
     saved: "Whether manual overrides exist. Show the option to use deployment settings when true.",
+    evaluationMock: "Whether Workspace simulates passing reports without provider scans. Hide the Real Evaluation address, certificate, test and log controls while true. Changes to configured NeMo and F5 resources still take effect.",
+    evaluationMockAvailable: "Deployment support for mode switching. Use the value from GET /api/nmgr/connection to check the current user's access before showing the controls.",
+    evaluationModeOnly: "When true, hide connection editors and show only evaluation mode controls if permitted.",
     configured: "Per-field availability, based on values read by the server. Use the probe results to confirm reachability and authentication.",
-    connectionRevision: "Opaque version of the active connection. Send as X-Marketplace-Connection to detect a connection change before a write.",
+    connectionRevision: "Opaque version of the active connection. Include it in the JSON body when switching evaluation mode. Other connection writes accept it in X-Marketplace-Connection.",
     demoRoleSwitching: "Whether the deployment offers shared Workbench role selection.",
-    manualConfiguration: "Whether manual overrides can be saved through the UI. Strict mode manages connection settings through deployment.",
+    manualConfiguration: "Whether the UI can save manual connection overrides. When false, use the deployment settings.",
     persistence: "persistent uses retained connection storage; pod storage lasts for the current Pod.",
     advanced: "Effective settings used to populate the current-value options.",
   }),
   ...under("advanced", fields(advanced, {
     evaluationTls: "Effective Evaluate certificate verification mode.",
-    evaluationExecutionMode: "Active Guardrail execution mode for this connection. Mock reports cannot satisfy sign-off.",
     f5Tls: "Effective F5 certificate verification mode.",
     nemoTls: "Effective NeMo certificate verification mode.",
     databaseTls: "Effective database TLS option.",
@@ -66,12 +67,16 @@ const connectionState = {
     f5Url: "An F5 URL was received.",
     f5Token: "An F5 API Token was received.",
     f5AdminIds: "F5 Project administrator IDs were received.",
-    evaluationUrl: "An effective Evaluate URL was received.",
+    evaluationUrl: "An effective Real Evaluation URL was received. Mock Evaluation needs no address.",
   })),
 };
 const originsList = field("Exact HTTPS browser origins permitted for Bearer-authenticated resource API calls. Include a non-default port when present. Omit the path and trailing slash. An empty list revokes cross-origin access.", `${browserOrigins} One entry per line in Allowed frontend origins.`);
 export const connectionFields = {
   ConnectionSettings: connectionSettings,
+  EvaluationModeRequest: {
+    evaluationMode: field("Choose real for the configured Evaluation service or mock for the built-in datasets.", "Connections > Evaluation mode. Submit only when Save evaluation mode is selected."),
+    connectionRevision: field("Copy the current connectionRevision from GET /api/nmgr/connection.", "Use the revision displayed when the mode was selected. Refresh and review on conflict."),
+  },
   ConnectionTest: {
     target: field("Single connection value to probe. Select the field for a NeMo, F5, database or Evaluate check.", `${connections} Test button next to the specified field.`),
     settings: field("Optional unsaved candidate values to use for this probe only.", `${connections} Send the current form inputs without saving them.`),
@@ -143,8 +148,7 @@ export const connectionFields = {
       f5Mock: "Whether a legacy F5 simulation endpoint is enabled.",
       marketplaceDb: "Whether the runtime has Marketplace database configuration.",
       autoConnect: "Whether the legacy server-authenticated connection flow is available.",
-      independentEvaluation: "Whether to show the Independent evaluation panel on eligible Guardrail revisions.",
-    independentEvaluationMock: "True when the Independent evaluation panel would use mock results because MARKETPLACE_EVALUATION_URL is not configured.",
+      independentEvaluation: "Compatibility flag. Use availableActions on each resource for workflow actions and evaluationMock for the evaluator.",
     }),
   },
   ProbeResult: fields(`${connections} Inline connection test result.`, {

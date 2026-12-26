@@ -46,6 +46,172 @@ function jsonFile(value: unknown) {
   return Object.assign(new File([text], "backup.json", { type: "application/json" }), { text: async () => text });
 }
 
+it("shows built-in evaluation without real settings, probes or mode changes when the switch is unavailable", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...status, evaluationMock: true })));
+  render(<ConnectionSetup onConnected={vi.fn()} onRetry={vi.fn()} />);
+  expect(await screen.findByText("Mock Evaluation")).toBeTruthy();
+  expect(screen.queryByLabelText("Evaluate URL")).toBeNull();
+  expect(screen.queryByLabelText("Evaluate certificate verification")).toBeNull();
+  expect(screen.queryByRole("radio")).toBeNull();
+  expect(screen.getByLabelText("NeMo URL").hasAttribute("disabled")).toBe(false);
+  expect(screen.getByText(/Results are simulated without scanning samples.*F5 and NeMo connections/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Test Mock Evaluation" })).toBeNull();
+  expect(screen.queryByText(/Evaluate activity log/)).toBeNull();
+  expect(screen.queryByRole("button", { name: /Save Evaluate|Use deployment Evaluate/ })).toBeNull();
+});
+
+const switchable = { ...status, evaluationMockAvailable: true, evaluationMock: false };
+const saveMode = () => screen.getByRole("button", { name: "Save evaluation mode" }) as HTMLButtonElement;
+const mode = (name: "Real" | "Mock") => screen.getByRole("radio", { name: name + " Evaluation" }) as HTMLInputElement;
+
+it.each(["user", "approver"])("keeps initial connection setup available to %s without the evaluation switch", async role => {
+  window.history.replaceState(null, "", "/v3/guardrails?role=" + role + "#connection");
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...switchable, configured: {}, saved: false })));
+  render(<NmgrMode />);
+  expect((await screen.findByLabelText("NeMo URL")).hasAttribute("disabled")).toBe(false);
+  expect(screen.queryByRole("radio")).toBeNull();
+  expect(screen.queryByText("Save evaluation mode")).toBeNull();
+});
+
+it("saves only an explicit mode choice and reopens the configured workspace with its updated status", async () => {
+  window.history.replaceState(null, "", "/v3/guardrails?role=tech#connection");
+  let current = switchable;
+  const fetcher = vi.fn(async (path: string, init?: RequestInit) => {
+    if (init?.method === "PUT") current = { ...current, evaluationMock: true, connectionRevision: "revision-two" };
+    return Response.json(path === "/api/nmgr/connection" ? current :
+      path.includes("marketplace-config") ? { ...current, mode: "live", demoRoleSwitching: true } : workspace);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<NmgrMode />);
+  await screen.findByText("Evaluation mode");
+  expect(mode("Real").checked).toBe(true);
+  expect(saveMode().disabled).toBe(true);
+  fireEvent.click(mode("Mock"));
+  expect(screen.queryByLabelText("Evaluate URL")).toBeNull();
+  expect(screen.getByText(/Results are simulated without scanning samples.*F5 and NeMo connections/)).toBeTruthy();
+  expect(screen.queryByText(/Evaluate activity log/)).toBeNull();
+  expect(screen.getByText(/Real Evaluation remains active/)).toBeTruthy();
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(new Headers(fetcher.mock.calls[0]?.[1]?.headers).get("X-Marketplace-Role")).toBe("IT Admin");
+  fireEvent.click(saveMode());
+  await screen.findByLabelText("Workbench");
+  expect(window.location.hash).toBe("");
+  expect(screen.queryByText("Mock Evaluation")).toBeNull();
+  const writes = fetcher.mock.calls.filter(([, init]) => init?.method === "PUT");
+  expect(writes).toHaveLength(1);
+  expect(writes[0]?.[0]).toBe("/api/nmgr/connection");
+  expect(new Headers(writes[0]?.[1]?.headers).get("X-Marketplace-Role")).toBe("IT Admin");
+  expect(JSON.parse(String(writes[0]?.[1]?.body))).toEqual({ evaluationMode: "mock", connectionRevision: "revision-one" });
+});
+
+it("uses the current session for mode-only access and supports returning to Real without editing a URL", async () => {
+  const connected = vi.fn();
+  const fetcher = vi.fn(async (_path: string, request?: RequestInit) => Response.json({
+    ...switchable, evaluationMock: request?.method !== "PUT", evaluationModeOnly: true,
+    manualConfiguration: false, connectionRevision: request?.method === "PUT" ? "revision-two" : status.connectionRevision,
+  }));
+  vi.stubGlobal("fetch", fetcher);
+  render(<ConnectionSetup roleHeader="User" onConnected={connected} onRetry={vi.fn()} />);
+  await screen.findByText("Evaluation mode");
+  expect(mode("Mock").checked).toBe(true);
+  for (const field of ["NeMo URL", "F5 integration", "Database URL", "Evaluate URL", "Tech user token"]) {
+    expect(screen.queryByLabelText(field)).toBeNull();
+  }
+  expect(screen.queryByRole("button", { name: "Save & connect" })).toBeNull();
+  expect(screen.queryByText("Advanced settings")).toBeNull();
+  fireEvent.click(mode("Real"));
+  fireEvent.click(saveMode());
+  await waitFor(() => expect(connected).toHaveBeenCalledOnce());
+  const write = fetcher.mock.calls[1]?.[1];
+  expect(write?.credentials).toBe("same-origin");
+  expect(new Headers(write?.headers).has("X-Marketplace-Role")).toBe(false);
+  expect(JSON.parse(String(write?.body))).toEqual({ evaluationMode: "real", connectionRevision: "revision-one" });
+  expect(mode("Real").checked).toBe(true);
+  expect(screen.queryByLabelText("Evaluate URL")).toBeNull();
+});
+
+it("preserves all unsaved settings across both changes, including hidden real URL and TLS fields", async () => {
+  const connected = vi.fn();
+  let current = switchable;
+  const fetcher = vi.fn(async (_path: string, init?: RequestInit) => {
+    if (init?.method === "PUT") current = { ...current, evaluationMock: !current.evaluationMock,
+      connectionRevision: current.evaluationMock ? "revision-three" : "revision-two" };
+    return Response.json(current);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<ConnectionSetup roleHeader="IT Admin" onConnected={connected} onRetry={vi.fn()} />);
+  await screen.findByText("Evaluation mode");
+  const edits = { "NeMo Token": "private", "Evaluate URL": "https://real.example", "Evaluate certificate verification": "verify" };
+  for (const [label, value] of Object.entries(edits)) fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  fireEvent.click(mode("Mock"));
+  fireEvent.submit(saveMode().closest("form")!);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  fireEvent.click(saveMode());
+  await screen.findByText(/Mode saved. Other edits/);
+  expect(screen.queryByLabelText("Evaluate certificate verification")).toBeNull();
+  expect(screen.queryByRole("button", { name: /Test Mock Evaluation/ })).toBeNull();
+  await waitFor(() => expect(mode("Real").disabled).toBe(false));
+  fireEvent.click(mode("Real"));
+  fireEvent.click(saveMode());
+  await screen.findByText(/Mode saved. Other edits/);
+  for (const [label, value] of Object.entries(edits)) expect((screen.getByLabelText(label) as HTMLInputElement).value).toBe(value);
+  expect(connected).not.toHaveBeenCalled();
+  expect(fetcher.mock.calls.flatMap(([, init]) => init?.body ? [JSON.parse(String(init.body))] : [])).toEqual([
+    { evaluationMode: "mock", connectionRevision: "revision-one" },
+    { evaluationMode: "real", connectionRevision: "revision-two" },
+  ]);
+});
+
+it("does not accept stale mode changes or offer the switch after permission is revoked", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const connected = vi.fn();
+  let allowed = true;
+  const fetcher = vi.fn(async (_path: string, init?: RequestInit) => init?.method === "PUT"
+    ? Response.json({ error: { message: "Connection changed" } }, { status: 409 })
+    : Response.json({ ...switchable, evaluationMockAvailable: allowed }));
+  vi.stubGlobal("fetch", fetcher);
+  render(<ConnectionSetup roleHeader="IT Admin" onConnected={connected} onRetry={vi.fn()} />);
+  await screen.findByText("Evaluation mode");
+  fireEvent.click(mode("Mock"));
+  fireEvent.click(saveMode());
+  await screen.findByText(/Connection changed/);
+  expect(mode("Real").checked).toBe(true);
+  expect(connected).not.toHaveBeenCalled();
+  allowed = false;
+  fireEvent.click(screen.getByRole("button", { name: "Refresh configuration status" }));
+  await waitFor(() => expect(screen.queryByRole("radio")).toBeNull());
+  expect(screen.queryByText("Save evaluation mode")).toBeNull();
+  expect(screen.getByLabelText("Evaluate URL")).toBeTruthy();
+});
+
+it("removes the switch if the active user loses permission before saving", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const connected = vi.fn();
+  vi.stubGlobal("fetch", vi.fn(async (_path: string, init?: RequestInit) => init?.method === "PUT"
+    ? Response.json({ error: { message: "Only Tech can switch Evaluation" } }, { status: 403 })
+    : Response.json({ ...switchable, manualConfiguration: false, evaluationModeOnly: true })));
+  render(<ConnectionSetup onConnected={connected} onRetry={vi.fn()} />);
+  await screen.findByText("Evaluation mode");
+  fireEvent.click(mode("Mock"));
+  fireEvent.click(saveMode());
+  expect((await screen.findByRole("alert")).textContent).toContain("Only Tech");
+  expect(screen.queryByRole("radio")).toBeNull();
+  expect(screen.queryByText("Advanced settings")).toBeNull();
+  expect(connected).not.toHaveBeenCalled();
+});
+
+it("requires a confirmed mode in the response before reconnecting", async () => {
+  const connected = vi.fn();
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json(switchable)));
+  render(<ConnectionSetup roleHeader="IT Admin" onConnected={connected} onRetry={vi.fn()} />);
+  await screen.findByText("Evaluation mode");
+  fireEvent.click(mode("Mock"));
+  fireEvent.click(saveMode());
+  expect((await screen.findByRole("alert")).textContent).toContain("Could not confirm");
+  expect(connected).not.toHaveBeenCalled();
+  expect(mode("Real").checked).toBe(true);
+});
+
 it("downloads saved settings and imports a backup without requiring fields to be entered again", async () => {
   const connected = vi.fn();
   const backup = { format: "marketplace-connection", version: 1, data: "encrypted" };
@@ -77,7 +243,7 @@ it("manages the strict browser origin list from Advanced settings without saving
   });
   vi.stubGlobal("fetch", fetcher);
   render(<ConnectionSetup onConnected={connected} onRetry={() => {}} />);
-  fireEvent.click(screen.getByText("Advanced settings"));
+  fireEvent.click(await screen.findByText("Advanced settings"));
   fireEvent.change(await screen.findByLabelText("Tech user token"), { target: { value: "tech-user-token" } });
   fireEvent.click(screen.getByRole("button", { name: "Load allowed origins" }));
   await screen.findByText("Allowed origins loaded.");
@@ -120,29 +286,6 @@ it("tests Evaluate without saving and refreshes its activity log", async () => {
   fireEvent.click(await screen.findByText("Evaluate activity log · 1"));
   expect(screen.getByText("reference-test")).toBeTruthy();
   expect(connected).not.toHaveBeenCalled();
-});
-it("saves only the execution mode and shows the active mode without re-entering the URL", async () => {
-  let mode = "real";
-  const fetcher = vi.fn(async (_url: string, init?: RequestInit) => {
-    if (init?.method === "POST") mode = JSON.parse(String(init.body)).evaluationExecutionMode;
-    return Response.json({ ...status, configured: { evaluationUrl: true }, advanced: { evaluationExecutionMode: mode } });
-  });
-  vi.stubGlobal("fetch", fetcher);
-  render(<ConnectionSetup onConnected={() => {}} onRetry={() => {}} />);
-  await screen.findByText("Active mode · Live");
-  const select = screen.getByLabelText("Evaluation execution mode");
-  const save = screen.getByRole("button", { name: "Save execution mode" });
-  await waitFor(() => expect((select as HTMLSelectElement).disabled).toBe(false));
-  fireEvent.change(select, { target: { value: "mock" } });
-  fireEvent.click(save);
-  await screen.findByText("Active mode · Mock");
-  expect(fetcher).toHaveBeenCalledWith("/api/nmgr/connection/evaluation", expect.objectContaining({
-    method: "POST", body: JSON.stringify({ evaluationExecutionMode: "mock" }),
-  }));
-  await waitFor(() => expect((select as HTMLSelectElement).disabled).toBe(false));
-  fireEvent.change(select, { target: { value: "real" } });
-  fireEvent.click(save);
-  await screen.findByText("Active mode · Live");
 });
 it("offers direct Evaluate setup when deployment destinations are empty", async () => {
   const fetcher = vi.fn(async () => Response.json({ ...status, evaluationPolicy: {
@@ -224,6 +367,7 @@ it("masks all three fields and saves only entered replacements without browser c
     );
   vi.stubGlobal("fetch", fetcher);
   render(<ConnectionSetup onConnected={connected} onRetry={() => {}} />);
+  await screen.findByLabelText("NeMo URL");
   for (const label of ["NeMo URL", "NeMo Token", "Database URL"])
     expect((screen.getByLabelText(label) as HTMLInputElement).type).toBe(
       "password",

@@ -79,7 +79,9 @@ function fixture(options: FixtureOptions = {}) {
       draftRevision++;
       return null;
     }
-    if (path === "/guardrails/remote-profile" && method === "GET") return { id: "remote-profile", draftRevision, draftConfig: { policyBindings: [] }, name: "Profile", runtimeProfile: "auto" };
+    if (path === "/guardrails/remote-profile" && method === "GET") return { id: "remote-profile", draftRevision, draftConfig: { policyBindings: ["pii", "secret"].map(id => ({
+      policyId: "remote-" + id, policyVersion: "v1", enabledRuleIds: ["rule-" + id], enabledRails: ["input"],
+    })) }, name: "Profile", runtimeProfile: "auto" };
     if (path === "/guardrails/remote-profile/test-runs" && method === "POST") {
       const id = `run-${++runNumber}`;
       const run = { id, guardrailId: "remote-profile", sourceDraftRevision: draftRevision, subject: "draft", status: failing ? "failed" : "passed", metrics: { complianceRate: failing ? 75 : 100, falsePositiveRate: failing ? 25 : 0, p95LatencyMs: 206 }, failureReason: failing ? "One or more cases failed" : null };
@@ -117,6 +119,17 @@ function fixture(options: FixtureOptions = {}) {
 }
 
 describe("Profile evaluation backend workflow", () => {
+  it("does not test a stale draft after a referenced policy version changes", async () => {
+    const f = fixture();
+    f.doc.bindings["pii@1"]!.publishedVersion = "v2";
+    await f.command(tech, { type: "evaluate", id: "profile-one", dataset: "suite" });
+    const snapshot = await f.advance();
+    expect(snapshot.jobs["profile-one"]).toMatchObject({ status: "failed", canCorrect: true });
+    expect(snapshot.state.entities[0]?.status).toBe("DRAFT");
+    expect(f.runs.size).toBe(0);
+    await expect(f.command(tech, { type: "reconcile", id: "profile-one" })).rejects.toThrow(/Edit and save/);
+  });
+
   it("runs a real provider acceptance suite, stores a report and unlocks sign-off", async () => {
     const f = fixture();
     const started = await f.command(tech, { type: "evaluate", id: "profile-one", dataset: "Profile acceptance suite" });
@@ -140,6 +153,15 @@ describe("Profile evaluation backend workflow", () => {
     expect((await f.command(approver, { type: "action", id: "profile-one", action: "approve" })).state.entities.find(item => item.id === "profile-one")?.status).toBe("SIGNED OFF");
   });
 
+  it("rejects a changed policy version between request and approval", async () => {
+    const f = fixture();
+    await f.command(tech, { type: "evaluate", id: "profile-one", dataset: "suite" });
+    await f.advance();
+    await f.command(user, { type: "action", id: "profile-one", action: "request" });
+    f.doc.bindings["profile-one@1"]!.publishedRefs!.pii!.policyVersion = "unreviewed";
+    await expect(f.command(approver, { type: "action", id: "profile-one", action: "approve" })).rejects.toThrow(/differ from the evaluated/);
+  });
+
   it("records failed cases, blocks sign-off and permits a fresh evaluation after a failed run", async () => {
     const f = fixture({ fail: true });
     await f.command(tech, { type: "evaluate", id: "profile-one", dataset: "Profile acceptance suite" });
@@ -148,7 +170,7 @@ describe("Profile evaluation backend workflow", () => {
     expect(profile.status).toBe("TEST FAILED");
     expect(profile.runs[0]).toMatchObject({ passed: false, datasetSource: "acceptance-suite" });
     expect(profile.runs[0]?.report?.metrics).toMatchObject({ accuracy: 75, precision: 0.66667, recall: 1, falsePositiveRate: 50 });
-    await expect(f.command(user, { type: "action", id: "profile-one", action: "request" })).rejects.toThrow(/passing Profile evaluation/);
+    await expect(f.command(user, { type: "action", id: "profile-one", action: "request" })).rejects.toThrow(/complete Profile evaluation/);
     f.setFailing(false);
     await f.command(tech, { type: "evaluate", id: "profile-one", dataset: "Profile acceptance suite" });
     const passed = await f.advance();

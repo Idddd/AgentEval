@@ -1,7 +1,14 @@
 # AI Marketplace
 
 AI Marketplace manages **Guardrails** and **Profiles**. Current release:
-**v0.2.29**, image `ghcr.io/idddd/tali-ui-demo:0.2.29`.
+**v0.3.6**, image `ghcr.io/idddd/tali-ui-demo:0.3.6`.
+
+Workspace V3 supports provider comparison, version-bound review, Profile
+revisions and Trash. Built-in Mock Evaluation simulates reports only.
+Configured F5 and NeMo resources can still change. See the
+[release notes](docs/uat/v0.3.6-release-validation.md),
+[project review](docs/v3-mvp1/project-detailed.zh-CN.md) and
+[operator guide](docs/v3-mvp1/operations.zh-CN.md).
 
 Version 0.2.29 simplifies the Measure rankings to Name / Hits / Action, refreshes
 mock traffic while the page is visible, adds an Agent kill-request approval flow,
@@ -19,8 +26,8 @@ V3 Profiles now support **Save Draft / Save & Request Evaluation**, a Tech **Pro
 
 ## Current UI
 
-Version URLs select the interface: **`/v1/`** keeps the existing two-section
-Profiles / Guardrails UI; **`/v2/`** opens the NMGR Mock role workbenches,
+**`/v1/`** is a legacy entry to the V2 Mock workspace.
+**`/v2/`** opens the NMGR Mock role workbenches,
 and **`/v3/`** opens the real integration workspace. The mode banner links
 between Mock V2 and Real V3; `/v2-mock/` remains a compatible Mock alias. V2 configuration import is available
 only at the hidden **`/v2/import`** page. Upload or paste JSON, preview it,
@@ -45,9 +52,9 @@ Control Unit filters always include ISS, RMG, LCS, Line 1.5, and Line 2.
 Requires Docker. Default demo data is stored in browser localStorage; no database is used.
 
 ```sh
-docker pull ghcr.io/idddd/tali-ui-demo:0.2.29
+docker pull ghcr.io/idddd/tali-ui-demo:0.3.6
 docker run -d --name ai-marketplace -p 18082:8080 \
-  ghcr.io/idddd/tali-ui-demo:0.2.29
+  ghcr.io/idddd/tali-ui-demo:0.3.6
 ```
 
 Open [V1](http://127.0.0.1:18082/v1/) or [V2](http://127.0.0.1:18082/v2/).

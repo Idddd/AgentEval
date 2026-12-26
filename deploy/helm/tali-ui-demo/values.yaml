@@ -48,8 +48,10 @@ marketplace:
   # Exact frontend origins allowed to call the resource API in strict V3.
   # An authenticated Tech can override this list in Connections.
   allowedBrowserOrigins: []
-  # Optional independent Guardrail evaluation. In shared Demo, every visitor
-  # can evaluate and view reports; use a dedicated UAT project.
+  # UAT only. Let an administrator choose the built-in Mock in Connections.
+  # The default is Real. Existing Evaluation and provider settings are preserved.
+  evaluationMockAvailable: false
+  # Real Evaluation only. Use a dedicated project for shared demo environments.
   evaluationUrl: ""
   # Additional Evaluate base URLs selectable from the shared connection page.
   # A deployment Token, if set, may only be used with evaluationUrl.
@@ -59,6 +61,10 @@ marketplace:
   # Existing Secret, if required by the evaluation service.
   evaluationTokenSecret: ""
   evaluationTokenKey: MARKETPLACE_EVALUATION_TOKEN
+  # Real Runner -> Workspace. Keep separate from Workspace -> Evaluation.
+  evaluationScanTokenSecret: ""
+  evaluationScanTokenKey: MARKETPLACE_EVALUATION_SCAN_TOKEN
+  nemoDraftScanPath: ""
   crudOnly: false
   # Existing database Secret; never put credentials here.
   databaseSecret: tali
@@ -72,7 +78,8 @@ marketplace:
   # Demo integration keeps role switching and needs no extra account mapping/SSO.
   # Set false only when explicitly using strict identity mode.
   demoRoles: true
-  # Optional existing PVC for saved fallback connections across Pod replacement.
+  # Persist the selected evaluation mode and saved connections across Pod replacement.
+  # With emptyDir, a new Pod starts in Real mode when switching is enabled.
   connectionStorage:
     existingClaim: ""
   workspaceId: uat

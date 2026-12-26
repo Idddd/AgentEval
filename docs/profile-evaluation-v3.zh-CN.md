@@ -1,4 +1,6 @@
-# V3 Profile 创建、评估与签核
+# V3 Profile 创建、评估与签核（早期原生验收流程）
+
+> 本文记录旧版接口。当前 MVP1 的操作和签批条件见 [V3 操作指南](v3-mvp1/operations.zh-CN.md) 和 [技术报告](v3-mvp1/technical.zh-CN.md)。当前 Profile 共有六步，第三步为 Evaluation completed。与当前修订及成员版本匹配且无执行错误的完整报告可以提交评审，用例误判保留在报告中。F5 可使用内置模拟评测或 Real 模式的已发布数据集及 JSON 上传。
 
 本次变更把 Profile 从「保存后直接签核」调整为可验证的证据流程，并补齐后端接口、持久化报告和 V3 页面。
 

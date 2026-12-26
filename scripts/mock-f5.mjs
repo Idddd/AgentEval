@@ -9,11 +9,15 @@ const TOKEN = process.env.MOCK_F5_TOKEN ?? "test-f5-token";
 const scanners = new Map();
 const projects = new Map();
 const packages = new Map();
+// Port zero gives a test its own ephemeral server and never opens local state.
+const persistent = PORT !== 0;
 const dataDir = new URL("../.dsh-run/", import.meta.url);
-mkdirSync(dataDir, { recursive: true });
-const state = new URL("f5-local-state.json", dataDir);
+if (persistent) mkdirSync(dataDir, { recursive: true });
+const stateName = PORT === 18098 ? "f5-local-state" : `f5-local-state-${PORT}`;
+const state = new URL(stateName + ".json", dataDir);
 function save() {
-  const tmp = new URL("f5-local-state.tmp", dataDir);
+  if (!persistent) return;
+  const tmp = new URL(stateName + ".tmp", dataDir);
   writeFileSync(tmp, JSON.stringify([[...scanners], [...projects], [...packages]]));
   renameSync(tmp, state);
 }
@@ -28,9 +32,7 @@ const json = (res, status, body) => {
 function scanMatch(scanner, input) {
   const config = scanner.config ?? {};
   if (config.type === "keyword") return (config.words ?? []).some((word) => String(input).toLowerCase().includes(String(word).toLowerCase()));
-  if (config.type === "regex") {
-    try { return new RegExp(config.pattern, "i").test(input); } catch { return false; }
-  }
+  if (config.type === "regex") return new RegExp(config.pattern).test(input);
   return /secret|password|api_key/i.test(input);
 }
 
@@ -68,7 +70,8 @@ function viewScanner(scanner) {
     direction: scanner.direction,
     config: scanner.config,
     packageId: scanner.packageId ?? null,
-    global: false,
+    vendored: scanner.vendored ?? Boolean(scanner.packageId),
+    global: scanner.availability.global,
     availability: scanner.availability,
     versionMeta: { ...scanner.versionMeta },
   };
@@ -82,6 +85,8 @@ function viewProject(project) {
     description: project.description ?? "",
     type: project.type ?? "app",
     deploymentStatus: project.deploymentStatus ?? "draft",
+    adminIds: project.adminIds ?? [],
+    memberIds: project.memberIds ?? [],
     config: {
       scanners: project.config?.scanners ?? [],
       providers: project.config?.providers ?? [],
@@ -90,7 +95,7 @@ function viewProject(project) {
   };
 }
 
-if (existsSync(state)) {
+if (persistent && existsSync(state)) {
   const data = JSON.parse(readFileSync(state, "utf8"));
   [scanners, projects, packages].forEach((map, i) => {
     for (const [id, value] of data[i]) map.set(id, value);
@@ -103,6 +108,8 @@ if (existsSync(state)) {
     config: { type: "keyword", words: ["password"] },
     version: { name: "v1", description: "seeded" },
   });
+  scanner.availability.global = true;
+  scanner.vendored = true;
   scanner.versions[0].published = true;
   scanner.versionMeta.published = true;
   const packageMember = createScanner({
@@ -190,7 +197,9 @@ for (const project of projects.values()) {
   save();
 }
 // Normalize legacy simulator data on read, without changing any other project.
-for (const { config } of projects.values()) {
+for (const project of projects.values()) {
+  if (project.deploymentStatus === "deployed") project.deploymentStatus = "draft";
+  const { config } = project;
   for (const pkg of config.packages ?? []) {
     for (const member of pkg.members ?? []) {
       if (!config.scanners.some(r => r.id === member.id)) config.scanners.push(member);
@@ -204,7 +213,16 @@ function enabledRefs(project) {
     return ref.enabled === true && (!group || project.config.packages.some(p => p.id === group && p.enabled));
   });
 }
-const inventory = () => ({ scanners: Object.fromEntries([...scanners].map(([id, s]) => [id, { ...s, versions: undefined }])) });
+const inventory = () => ({ scanners: Object.fromEntries([...scanners].map(([id, s]) => [id, { ...s, versions: undefined, mockCreated: undefined }])) });
+
+// A disabled but still attached Guardrail can be re-enabled. Treat membership
+// and explicit grants as references even when the active scanner list is empty.
+function referencingProjects(scanner) {
+  return [...projects.values()].filter(project =>
+    project.config.scanners.some(ref => ref.id === scanner.id) ||
+    project.attachedScanners?.includes(scanner.id) ||
+    scanner.availability.projectIds.includes(project.id));
+}
 
 createServer(async (req, res) => {
   const url = new URL(req.url, "http://127.0.0.1");
@@ -240,6 +258,18 @@ createServer(async (req, res) => {
         } : {}) });
     }
     // ---- scanners ----
+    const referencing = /^\/ui\/scanners\/([0-9a-f-]{36})\/projects$/.exec(path);
+    if (method === "GET" && referencing) {
+      const scanner = scanners.get(referencing[1]);
+      if (!scanner) return json(res, 404, { message: "Guardrail not found" });
+      const offset = Number(url.searchParams.get("cursor") ?? 0);
+      const limit = Number(url.searchParams.get("limit") ?? 100);
+      if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit <= 0)
+        return json(res, 422, { message: "Invalid project pagination" });
+      const refs = referencingProjects(scanner), end = offset + Math.min(100, limit);
+      const items = refs.slice(offset, end).map(({ id, name, friendlyId }) => ({ id, name, friendlyId }));
+      return json(res, 200, { items, total: refs.length, next: end < refs.length ? String(end) : null });
+    }
     if (method === "GET" && path === "/scanners" && url.searchParams.has("project")) {
       const key = url.searchParams.get("project");
       const project = projects.get(key) ?? [...projects.values()].find(p => p.name === key);
@@ -258,7 +288,17 @@ createServer(async (req, res) => {
     if (method === "GET" && path === "/scanners")
       return json(res, 200, { scanners: [...scanners.values()].filter(s => !s.packageId).map(viewScanner), next: null });
     if (method === "POST" && path === "/scanners") {
+      if (body.config?.type === "regex") {
+        if (typeof body.config.pattern !== "string" || !body.config.pattern.length)
+          return json(res, 422, { message: "A regex pattern is required" });
+        try { new RegExp(body.config.pattern); }
+        catch { return json(res, 422, { message: "This pattern is unsupported by the F5 mock regex engine" }); }
+      }
       const scanner = createScanner(body);
+      // Seeds and legacy records have no creation proof. Never infer ownership
+      // from a display name or a caller-supplied ID.
+      scanner.mockCreated = true;
+      scanner.vendored = false;
       return json(res, 200, { id: scanner.id, scanner: viewScanner(scanner) });
     }
     const versionMatch = /^\/scanners\/([0-9a-f-]{36})\/versions\/([0-9a-f-]{36})$/.exec(path);
@@ -274,9 +314,17 @@ createServer(async (req, res) => {
     const scannerMatch = /^\/scanners\/([0-9a-f-]{36})(\/versions|\/access)?$/.exec(path);
     if (scannerMatch) {
       const scanner = scanners.get(scannerMatch[1]);
-      if (!scanner) return json(res, 404, { error: { message: "Scanner not found" } });
+      if (!scanner) return json(res, 404, { message: "Guardrail not found" });
       const tail = scannerMatch[2];
       if (method === "GET" && !tail) return json(res, 200, { scanner: viewScanner(scanner) });
+      if (method === "DELETE" && !tail) {
+        if (!scanner.mockCreated || scanner.vendored !== false || scanner.packageId || scanner.availability.global)
+          return json(res, 403, { message: "Protected Guardrail" });
+        if (scanner.availability.projectIds.length || referencingProjects(scanner).length)
+          return json(res, 409, { message: "Guardrail is referenced by a project" });
+        scanners.delete(scanner.id);
+        return json(res, 200, { message: "Guardrail deleted" });
+      }
       if (method === "GET" && tail === "/versions")
         return json(res, 200, { versions: scanner.versions.map((v) => ({ ...v })) });
       if (method === "PATCH" && tail === "/access") {
@@ -296,21 +344,37 @@ createServer(async (req, res) => {
         scanners: pkg.scannerIds.map((id) => scanners.get(id)).filter(Boolean).map(viewScanner),
       });
     }
-    if (method === "GET" && path === "/projects")
-      return json(res, 200, { projects: [...projects.values()].map((p) => ({ id: p.id, name: p.name })), next: null });
+    if (method === "GET" && path === "/projects") {
+      const status = url.searchParams.get("deploymentStatus");
+      const list = [...projects.values()].filter(p => !status || p.deploymentStatus === status);
+      return json(res, 200, { projects: list.map(viewProject), next: null });
+    }
+    if ((method === "POST" && path === "/projects" || method === "PATCH" && /^\/projects\/[^/]+$/.test(path)) &&
+        body.deploymentStatus !== undefined && !["draft", "live"].includes(body.deploymentStatus))
+      return json(res, 422, { message: "deploymentStatus must be draft or live" });
     if (method === "POST" && path === "/projects") {
       const project = {
         id: randomUUID(),
+        mockCreated: true,
         name: body.name,
         friendlyId: body.friendlyId ?? body.name,
         description: body.description ?? "",
         type: body.type ?? "app",
         deploymentStatus: body.deploymentStatus ?? "draft",
         config: { scanners: [], providers: [], packages: [], ...(body.config ?? {}) },
-        adminIds: body.adminIds,
+        adminIds: body.adminIds ?? [],
+        memberIds: body.memberIds ?? [],
       };
       projects.set(project.id, project);
       return json(res, 200, { id: project.id, project: viewProject(project) });
+    }
+    const member = /^\/projects\/([0-9a-f-]{36})\/scanners\/([0-9a-f-]{36})$/.exec(path);
+    if (member && method === "POST") {
+      const project = projects.get(member[1]), scanner = scanners.get(member[2]);
+      if (!project || !scanner || scanner.packageId) return json(res, 404, { message: "Unknown custom Guardrail" });
+      const attached = project.attachedScanners ??= [];
+      if (!attached.includes(scanner.id)) attached.push(scanner.id);
+      return json(res, 200, { message: "Guardrail added to the project" });
     }
     const nested = /^\/projects\/([0-9a-f-]{36})\/(scanners|scanner-packages\/([0-9a-f-]{36}))$/.exec(path);
     if (nested) {
@@ -327,7 +391,7 @@ createServer(async (req, res) => {
         const active = enabledRefs(project);
         return json(res, 200, { projectScanners: {
           configs: Object.fromEntries(active.map(r => [r.id, r])),
-          forcedScanners: {},
+          forcedScanners: {}, total: active.length,
           scanners: Object.fromEntries(active.map(r => [r.id, viewScanner(scanners.get(r.id))])),
         } });
       }
@@ -335,8 +399,20 @@ createServer(async (req, res) => {
     const projectMatch = /^\/projects\/([0-9a-f-]{36})$/.exec(path);
     if (projectMatch) {
       const project = projects.get(projectMatch[1]);
-      if (!project) return json(res, 404, { error: { message: "Project not found" } });
+      if (!project) return json(res, 404, { message: "Project not found" });
       if (method === "GET") return json(res, 200, { project: viewProject(project) });
+      if (method === "DELETE") {
+        if (!project.mockCreated || project.type !== "app")
+          return json(res, 403, { message: "Protected project" });
+        if (project.deploymentStatus !== "draft")
+          return json(res, 409, { message: "Only draft projects can be deleted" });
+        projects.delete(project.id);
+        for (const scanner of scanners.values()) {
+          if (scanner.mockCreated && scanner.availability.projectIds.includes(project.id))
+            scanner.availability.projectIds = scanner.availability.projectIds.filter(id => id !== project.id);
+        }
+        return json(res, 200, { message: "Project deleted" });
+      }
       if (method === "PATCH") {
         const bindings = new Map(project.config.scanners.map(r => [r.id, r]));
         for (const row of body.config?.scanners ?? []) {
@@ -352,12 +428,12 @@ createServer(async (req, res) => {
               const group = scanners.get(r.id)?.packageId;
               return group && r.enabled && !config.packages.some(p => p.id === group && p.enabled);
             })) return json(res, 422, { message: "Invalid project Guardrail configuration" });
-        if (body.deploymentStatus === "deployed") {
+        if (body.deploymentStatus === "live") {
           const refs = enabledRefs({ config });
           if (!refs.length || !refs.every(r => scanners.get(r.id)?.versions.some(v => v.id === r.version && v.published)))
             return json(res, 409, { error: { message: "Published versions required" } });
-          project.deploymentStatus = "deployed";
         }
+        if (body.deploymentStatus) project.deploymentStatus = body.deploymentStatus;
         project.config = config;
         return json(res, 200, { message: "Project updated" });
       }
@@ -366,14 +442,19 @@ createServer(async (req, res) => {
     if (method === "POST" && path === "/scans") {
       const project = projects.get(body.project);
       if (!project) return json(res, 404, { error: { message: "Project not found" } });
-      const scannerResults = enabledRefs(project).map((ref) => {
+      const direction = body.scanDirection ?? "request";
+      if (!["request", "response"].includes(direction)) return json(res, 422, { message: "Unsupported scan direction" });
+      const scannerResults = enabledRefs(project).filter(ref => {
+        const configured = scanners.get(ref.id)?.direction;
+        return configured === "both" || configured === direction;
+      }).map((ref) => {
         const scanner = scanners.get(ref.id);
         const matched = scanner ? scanMatch(scanner, String(body.input ?? "")) : false;
         return {
           scannerId: ref.id,
           scannerName: scanner?.name,
           scannerVersionMeta: { id: ref.version },
-          scanDirection: body.scanDirection ?? "request",
+          scanDirection: direction,
           outcome: matched ? "failed" : "passed",
         };
       });
@@ -383,4 +464,6 @@ createServer(async (req, res) => {
   } catch (error) {
     return json(res, 500, { error: { message: error instanceof Error ? error.message : String(error) } });
   }
-}).listen(PORT, "127.0.0.1", () => console.log(`mock F5 listening on http://127.0.0.1:${PORT}/backend/v1`));
+}).listen(PORT, "127.0.0.1", function () {
+  console.log(`mock F5 listening on http://127.0.0.1:${this.address().port}/backend/v1`);
+});

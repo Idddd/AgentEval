@@ -41,6 +41,7 @@ export async function upstreamFailure(component: Component, code: string, messag
         const body = JSON.parse(text), detail = body?.error && typeof body.error === "object" ? body.error : body;
         if (typeof detail?.code === "string") failure.upstream.code = detail.code;
         if (typeof detail?.message === "string") failure.upstream.message = detail.message;
+        else if (component === "f5" && typeof body?.detail === "string") failure.upstream.message = body.detail.slice(0, 256);
       }
     } catch { /* HTTP status remains usable when the error body cannot be read. */ }
     finally { clearTimeout(timer); await reader.cancel().catch(() => {}); }

@@ -22,19 +22,20 @@ RUN npm prune --omit=dev
 
 FROM alpine/helm:3.18.4 AS chart
 ENTRYPOINT []
-ARG TALI_UI_DEMO_CHART_VERSION=0.2.37
+ARG TALI_UI_DEMO_CHART_VERSION
 ARG TALI_UI_DEMO_IMAGE_REPOSITORY=ghcr.io/idddd/tali-ui-demo
 ARG TALI_UI_DEMO_IMAGE_TAG=dev
 ARG TALI_UI_DEMO_STORAGE=browser
 WORKDIR /work
 COPY deploy/helm/tali-ui-demo ./tali-ui-demo
-RUN sed -i "s|^version:.*|version: ${TALI_UI_DEMO_CHART_VERSION}|" tali-ui-demo/Chart.yaml \
+RUN if [ -n "$TALI_UI_DEMO_CHART_VERSION" ]; then sed -i "s|^version:.*|version: ${TALI_UI_DEMO_CHART_VERSION}|" tali-ui-demo/Chart.yaml; fi \
     && sed -i "s|^appVersion:.*|appVersion: ${TALI_UI_DEMO_IMAGE_TAG}|" tali-ui-demo/Chart.yaml \
     && sed -i "s|repository: ghcr.io/idddd/tali-ui-demo|repository: ${TALI_UI_DEMO_IMAGE_REPOSITORY}|" tali-ui-demo/values.yaml \
     && sed -i "s|tag: dev|tag: ${TALI_UI_DEMO_IMAGE_TAG}|" tali-ui-demo/values.yaml \
     && sed -i "s|demoStorage: browser|demoStorage: ${TALI_UI_DEMO_STORAGE}|" tali-ui-demo/values.yaml \
     && helm lint tali-ui-demo \
     && helm template tali-ui-demo tali-ui-demo >/dev/null \
+    && helm template tali-ui-demo tali-ui-demo --set marketplace.evaluationMockAvailable=true --set marketplace.demoRoles=false >/dev/null \
     && mkdir -p /packages /embedded \
     && helm package tali-ui-demo --destination /packages \
     && cp /packages/tali-ui-demo-*.tgz /embedded/tali-UI-demo.tgz

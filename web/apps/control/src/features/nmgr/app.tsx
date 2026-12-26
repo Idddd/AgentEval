@@ -1,3 +1,4 @@
+import { ProviderReview, decideProvider, type ProviderChoice } from "./provider-review";
 import { statusLabel } from "./status-label";
 import { NmgrMode } from "./live";
 import { Measure } from "./measure/measure";
@@ -116,13 +117,14 @@ function Select({
   );
 }
 export function NmgrApp({ mock = false }: { mock?: boolean }) {
+  if (!mock) return <NmgrMode />;
   return <div className="nm-mode-app">
-    <nav aria-label="Workspace mode" className={`nm-workspace-mode border-b px-4 py-2 text-sm ${mock ? "border-amber-300 bg-amber-50 text-amber-950" : "border-border bg-background text-foreground"}`}>
-      <strong>{mock ? "Mock V2" : "Real V3"}</strong>
-      <a className="justify-self-end underline" href={mock ? "/v3/guardrails" : "/v2/guardrails"}>{mock ? "Open Real V3" : "Open Mock V2"}</a>
-      <span className="col-span-2 text-xs">{mock ? "Simulated operations. Demo data is saved only in this browser." : "Changes use the configured NeMo and F5 services."}</span>
+    <nav aria-label="Workspace mode" className="nm-workspace-mode border-b px-4 py-2 text-sm border-amber-300 bg-amber-50 text-amber-950">
+      <strong>Mock V2</strong>
+      <a className="justify-self-end underline" href="/v3/guardrails">Open Real V3</a>
+      <span className="col-span-2 text-xs">Simulated operations. Demo data is saved only in this browser.</span>
     </nav>
-    {mock ? <DemoNmgrApp /> : <NmgrMode />}
+    <DemoNmgrApp />
   </div>;
 }
 export function DemoNmgrApp() {
@@ -147,6 +149,7 @@ export function DemoNmgrApp() {
   const [owner, setOwner] = useState(initialOwner);
   const role = roleForOwner(owner);
   const controlUnit = "ISS";
+  const [choice, setChoice] = useState<ProviderChoice>();
   const [reviewTests, setReviewTests] = useState(false);
   const [resultLink, setResultLink] = useState<{
     kind: Kind;
@@ -328,7 +331,12 @@ export function DemoNmgrApp() {
     if (!e) return;
     try {
       updateState((latest) =>
-        transition(latest, e.id, action, role, {
+        action === "request" && e.kind === "Guardrail"
+          ? (() => {
+            if (!choice) throw new Error("Select a provider in the current results.");
+            return decideProvider(latest, e, role, choice, actorNames[role], signoffApprover);
+          })()
+          : transition(latest, e.id, action, role, {
           actorName: actorNames[role],
           ...(action === "implement" && e.kind === "Profile"
             ? {
@@ -626,11 +634,15 @@ export function DemoNmgrApp() {
   );
   const info = (item: Entity) =>
     item.kind === "Guardrail" ? (
-      <GuardrailInfo
-        item={item}
-        state={scopedState}
-        onProfile={(id) => go("Profile", "repository", id)}
-      />
+      <>
+        {item.status === "DRAFT" && item.runs[0]?.selectionFailure &&
+          <p className="nm-callout">No suitable provider · {item.runs[0].selectionFailure}</p>}
+        <GuardrailInfo
+          item={item}
+          state={scopedState}
+          onProfile={(id) => go("Profile", "repository", id)}
+        />
+      </>
     ) : (
       <>
         <div className="nm-facts">
@@ -1313,18 +1325,22 @@ export function DemoNmgrApp() {
               <p className="nm-muted">
                 Review results for the current revision.
               </p>
-              <TestResultsReview key={e.id} item={e} />
-              <div className="nm-actions">
-                <Button
-                  disabled={!allowed(e, "request", role)}
-                  onClick={() => {
-                    setReviewTests(false);
-                    open("request");
-                  }}
-                >
-                  Request Signoff
-                </Button>
-              </div>
+              <TestResultsReview key={e.id} item={e} review={run =>
+                e.kind === "Guardrail" && run.id === e.runs[0]?.id && allowed(e, "request", role)
+                  ? <ProviderReview key={run.id} run={run} decide={decision => {
+                      if ("reason" in decision) {
+                        try {
+                          updateState(latest => decideProvider(latest, e, role, decision, actorNames[role]));
+                          setReviewTests(false);
+                          setNotice("Returned to Tech for configuration.");
+                        } catch (error) { setError((error as Error).message); }
+                        return;
+                      }
+                      setChoice(decision);
+                      setReviewTests(false);
+                      open("request");
+                    }} /> : null
+              } />
             </>
           )}
         </ResizableSheetContent>
@@ -1485,6 +1501,7 @@ export function DemoNmgrApp() {
               </div>}
               {modal === "request" && (
                 <>
+                  {e.kind === "Guardrail" && choice && "provider" in choice && <p>Selected provider · <strong>{choice.provider}</strong></p>}
                   <p>Requestor: {actorNames[role]}</p>
                   <Select
                     label="Sign-Off Approver"

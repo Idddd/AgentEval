@@ -10,7 +10,7 @@ function requireMatch(condition: unknown) { if (!condition) throw new StoreError
 export function emptyNemoPolicy(e: Entity, id: string) {
   return { schema_version: 1, kind: "Policy", metadata: { id, name: e.name, description: e.description, version: "0", tags: [{ namespace: "protection", value: "content_filters", label: "Content filters", source: "declared" }], safety_level: "balanced", output_delivery: "full_buffered" }, parameters: [], rules: [], tests: [], execution: { mode: "sequential", input: "previous_output", stop_on: "block" } };
 }
-export async function nemoDraftStep(e: Entity, b: NmgrBinding, job: NmgrJob, remote: NmgrRemote, recovering: boolean, unresolved: boolean, remoteId?: string) {
+export async function nemoDraftStep(e: Entity, b: NmgrBinding, job: NmgrJob, remote: NmgrRemote, recovering: boolean, unresolved: boolean, remoteId?: string, onSaved?: (result: any, created: boolean) => void) {
   const policy = `/policies/${encodeURIComponent(b.policyId ?? "")}/definition`, expected = job.expectedRevision ?? 0;
   const checkPolicy = (r: any) => { requireMatch(r?.definition?.metadata?.id === b.policyId && Number.isSafeInteger(r.revision) && r.revision > 0 && match(job.definition, r.definition)); return r; };
   const checkProfile = (r: any, id: string) => { requireMatch(r?.id === id && Number.isSafeInteger(r.draftRevision) && r.draftRevision > 0 && match(job.profile, r)); return r; };
@@ -26,6 +26,7 @@ export async function nemoDraftStep(e: Entity, b: NmgrBinding, job: NmgrJob, rem
     }
     const saved = checkPolicy(await remote.request(policy, "PUT", { definition: job.definition, maintainer: e.custodian, expectedRevision: expected, ...(expected === 0 ? { create: true } : {}) }));
     requireMatch([expected, expected + 1].includes(saved.revision)); b.revision = saved.revision;
+    onSaved?.(saved, expected === 0);
     job.phase = job.purpose === "draft-sync" ? "sync-policy-read" : "policy-read";
   } else if (["sync-policy-read", "policy-read"].includes(job.phase)) {
     const saved = checkPolicy(await remote.request(policy, "GET")); requireMatch(saved.revision === b.revision);
@@ -44,6 +45,7 @@ export async function nemoDraftStep(e: Entity, b: NmgrBinding, job: NmgrJob, rem
         try {
           requireMatch(typeof created?.id === "string" && created.id.length > 0);
           const saved = checkProfile(created, created.id); b.guardrailId = saved.id; b.draftRevision = saved.draftRevision;
+          onSaved?.(saved, true);
         } catch { throw new Error("NeMo create response could not be verified."); }
       }
     } else {

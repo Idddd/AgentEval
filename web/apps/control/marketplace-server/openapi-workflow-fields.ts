@@ -1,7 +1,6 @@
 import { field, fields, under } from "./openapi-field-annotations";
 
 const implementation = "Guardrail Requests → Guardrail detail → Implementation.";
-const acceptance = "Guardrail Evaluation → provider acceptance form and case results.";
 const forms = "New or Edit Guardrail and Configure Profiles forms.";
 const detail = "Guardrail and Profile detail, including Ownership & scope and published versions.";
 const versions = "Resource detail → version history and the currently published revision.";
@@ -12,7 +11,7 @@ const noLive = "Compatibility data only. V3 has no live UI control or traffic vi
 export const configFields = fields(implementation, {
   scannerType: "Scanner type control. custom displays Custom Policy (JSON) for NeMo or GenAI for F5. regex displays Regex; keyword displays Keywords.",
   direction: "Direction control for request, response, or both. The NeMo custom form hides this control because rule stages determine execution direction.",
-  content: "Detection content for the Keywords, Regex pattern, NeMo Policy JSON or LLM prompt input. NeMo custom requires a JSON-encoded Policy definition string with kind Policy, schema_version 1, non-empty rules and a tests array. F5 custom uses detection instructions. Supply acceptance cases for evaluation.",
+  content: "Detection content for the Keywords, Regex pattern, NeMo Policy JSON or LLM prompt input. NeMo custom requires a JSON-encoded Policy definition string with kind Policy, schema_version 1, non-empty rules and a tests array. F5 custom uses detection instructions.",
   versionName: "Version name supplied to the provider implementation. F5 accepts letters, numbers, underscores and hyphens.",
   versionDescription: "Version description entered while saving the implementation.",
 });
@@ -22,8 +21,9 @@ const resourceFields = fields(detail, {
   location: "Location scope. ALL applies across locations.",
   mandatory: "A Guardrail that is mandatory in its applicable location must be included in matching Profile configuration.",
   refs: "Selected Marketplace Guardrail IDs for a Profile. Use these to resolve local resources and preserve selection.",
+  upgradeRefs: "Retained Guardrails explicitly selected for an upgrade in this Profile revision.",
   unit: "Control unit assigned by Marketplace. Display in ownership and the list's Control Unit column.",
-  provider: "Provider selected by Tech for a Guardrail or derived from the Profile's referenced Guardrails.",
+  provider: "Guardrail implementation provider or the provider selected for sign-off. Profiles inherit their Guardrails’ provider.",
   policies: "Legacy policy identifiers retained alongside the current resource configuration.",
   config: "Provider implementation for this business revision. Read it in Guardrail detail and prefill the implementation form.",
   attributes: "Optional business classification metadata.",
@@ -43,7 +43,8 @@ const draftFields = fields(forms, {
     approver: "Selected Sign-Off Approver name. Defaults to the Control Unit Approver role label when omitted.",
     mandatory: "The Guardrail form's Mandatory for this location checkbox. Use false for a Profile draft.",
     refs: "Distinct Marketplace Guardrail IDs from the Profile form's Published Guardrails picker. Use an empty list for a Guardrail.",
-    provider: "Omit provider from User drafts. Tech assigns the Guardrail source during implementation. Profile source follows the selected Guardrails.",
+    upgradeRefs: "Optional IDs of retained Guardrails to upgrade to the current published version. Other retained references keep their deployed versions.",
+    provider: "Omit provider from User drafts. Choose a provider when reviewing Guardrail results. Profile source follows the selected Guardrails.",
     attributes: "Business classification values carried with the draft. The bundled V3 form has no inputs for these values.",
     "attributes.bu": "Business unit classification. Preserve an existing value during edits.",
     "attributes.agent": "Agent classification. Preserve an existing value during edits.",
@@ -62,17 +63,21 @@ export const commandFields = {
   type: field("Legacy command discriminator that selects the server workflow and its required fields.", "Internal binding from Save, Evaluate, workflow actions, or recovery buttons to the legacy command API."),
   ...fields(forms, { draft: "Editable business fields for create, edit or the next revision." }),
   ...under("draft", draftFields),
+  deleteUpstream: field("Explicit confirmation to delete upstream resources with verified Workspace creation receipts.", "Set to true after reviewing provider counts in the Trash confirmation."),
+  ids: field("Explicit IDs of up to 500 deleted resources.", "Trash confirmation lists all selected backups."),
   id: field("Marketplace ID of the Guardrail or Profile affected by the legacy command.", "Selected resource in the current detail, approval or job panel."),
-  action: field("Workflow transition: implement, request, approve, reject, deploy, cancel, or decommission.", "The record detail exposes actions for the current role and lifecycle. Decommission also archives imports missing from the source catalog for Control Unit Approvers."),
-  provider: field("NeMo or F5 implementation source. Provider selection is fixed once assigned.", `${implementation} Source selector.`),
+  action: field("Workflow action such as implement, request-evaluation, request, approve, reject, deploy, cancel or decommission.", "The record detail exposes actions for the current role and lifecycle. Decommission also archives imports missing from the source catalog for Control Unit Approvers."),
+  reviewRunId: field("Exact run ID for this configuration revision. Supply with the selected provider for sign-off or with a reason to return the draft to Tech.", "Guardrail results and sign-off."),
+  provider: field("Omit for automatic routing during configuration. On approval requests, use the provider matching reviewRunId.", `${implementation} Results review.`),
   config: field("Executable scanner configuration supplied when saving implementation.", implementation),
   ...under("config", configFields),
-  dataset: field("Display name recorded for the provider evaluation run.", `${acceptance} Dataset name field.`),
-  cases: field("Provider acceptance cases, up to 500. Use an empty list when a custom NeMo Policy supplies its embedded cases.", `${acceptance} JSON file upload or Acceptance cases JSON editor.`),
-  ...under("cases", fields(acceptance, {
-    input: "Text submitted for the acceptance case.",
-    expected: "Expected scanner outcome, allow or block. A passing case must match the expected decision.",
-    phase: "Input or output case direction. Omission defaults to input.",
+  dataset: field("Display label for the evaluation. The published dataset is identified separately by evaluation.dataset_id and evaluation.dataset_version.", "Evaluate → Dataset label."),
+  evaluation: field("Required for every evaluation. Submit the exact target, configuration revision, dataset ID and version from the active Evaluation catalog.", "Guardrail or Profile → Evaluate."),
+  ...under("evaluation", fields("Evaluate → configuration and published dataset selectors.", {
+    target: "Configuration ID from Evaluation setup.",
+    revision: "Opaque configuration revision from Evaluation setup. Keep this separate from the Workspace expectedRevision.",
+    dataset_id: "ID of a published dataset available to this configuration.",
+    dataset_version: "Exact published dataset version to evaluate.",
   })),
   reason: field("Explanation recorded for a rejection or a Cancel/Decommission action.", "Guardrail or Profile Sign-Off rejection reason field, and the optional reason sent with lifecycle-end API actions."),
   remoteId: field("Optional provider UUID for reconciling a known remote resource after an uncertain result.", "Reconcile action. The bundled V3 button normally omits this value."),
@@ -80,6 +85,8 @@ export const commandFields = {
 const jobFields = {
   ...fields(backend, {
     evaluationId: "Stable acceptance submission ID. Poll the jobUrl on the evaluate response.",
+    provider: "Provider executing this evaluation candidate.",
+    external: "True for a candidate evaluated through the connected Evaluation service. Workspace handles the provider and scan session.",
     actor: "Marketplace actor ID that initiated the job.",
     phase: "Current provider workflow step, for example policy-poll.",
     status: "pending needs advancement, failed needs correction or recovery, uncertain needs reconciliation, and done marks completion.",
@@ -121,7 +128,7 @@ const sourceErrors = fields("Workbench → provider warning banner and support d
 const context = {
   ...actorContext, ...sourceErrors,
   revision: field("Current workspace revision; retain it as expectedRevision for actions on existing records.", "Resource lists and detail pages. Refresh it before retrying a stale action."),
-  sources: field("Available providers for this workspace.", `${implementation} Populate the Source selector and provider badges.`),
+  sources: field("Available providers for this workspace.", `${implementation} Available rule formats and provider badges.`),
 };
 const listFields = {
   ...context,
@@ -154,9 +161,13 @@ const providerRef = {
   }),
 };
 const evaluations = fields("Guardrail or Profile detail → Results and Evaluation Records.", {
+  scores: "Backend metrics as ratios, with null for unavailable measurements.",
+  snapshot: "Frozen benchmark metadata and report counts captured for this run.",
   id: "Marketplace evaluation run ID for opening persisted results.",
   version: "Guardrail business revision evaluated by this run. Use for the Version filter.",
   base: "Prior published business revision at evaluation time; null if none existed.",
+  selectedProvider: "Provider submitted for sign-off with this report.",
+  selectionFailure: "Reason the author returned this evaluation to Tech.",
   dataset: "Dataset name recorded with this run.",
   passed: "True when provider acceptance criteria passed.",
   start: "Start timestamp for the result row.",
@@ -165,7 +176,7 @@ const evaluations = fields("Guardrail or Profile detail → Results and Evaluati
   tester: "Workbench role that ran the evaluation, when recorded.",
   configurationRevision: "Implementation generation evaluated by the run. Older evidence does not satisfy current approval.",
   evidence: "Provider outcome and individual case evidence shown when results expand.",
-  datasetSource: "Whether the Profile run used the native provider acceptance suite or an uploaded custom case array. Shown beside the Dataset name in Profile Results.",
+  datasetSource: "Whether the Profile run used the native provider acceptance suite or an uploaded custom case array. Retained for historical reports.",
   report: "Structured Profile Results report containing overall metrics, per-Guardrail breakdown and interaction counts.",
   resourceId: "Marketplace Guardrail or Profile ID linked from the result.",
   resourceName: "Guardrail or Profile name for the evaluation list and search.",
@@ -240,12 +251,28 @@ export const workflowFields = {
   Revision: resourceFields,
   Entity: {
     ...resourceFields,
+    ...under("cleanup", fields("Trash → permanent deletion confirmation", {
+      nemo: "Number of NeMo resources with verified creation records remaining to remove.",
+      f5: "Number of F5 resources with verified creation records remaining to remove.",
+      busy: "An upstream cleanup operation is in progress.",
+      partial: "Some resources were already removed. Retrying skips verified deletions. Restoring only recovers the local draft.",
+      unverified: "Unverified bindings are left in place upstream, so their names may still be occupied.",
+    })),
     ...fields(detail, {
       id: "Stable Marketplace record ID used in versioned resource paths.",
       kind: "Guardrail or Profile; determines detail and workflow layout.",
-      sourcePending: "True while Tech still needs to choose the implementation source.",
+      canDeleteDraft: "Whether the current user owns this draft and it has no active deployment. The server also checks status, running jobs and references.",
+      canManageTrash: "Whether this actor may restore or clear this managed backup.",
+      cleanup: "Confirmed upstream resource counts by provider, unverified resources retained and deletion in progress.",
+      canReviewProviders: "The current actor owns this Guardrail and may review eligible provider results.",
+      evaluationCurrent: "The reviewed evidence matches the current revision, provider and evaluator. Signed revisions also require a recorded approval. The server checks again on each command.",
+      evaluationProviders: "Guardrail implementation providers included in the evaluation.",
+      providerCandidates: "Results eligible for provider selection on the current revision. Use the provider and run ID together for sign-off.",
+      sourcePending: "True while awaiting Tech configuration.",
       sourceInstanceId: "Identifier of the provider instance associated with the record. Used for connection matching.",
-      status: "Workflow status badge and filter. DRAFT displays Draft; TEST READY, TEST PASSED and TEST FAILED display Evaluation ready, passed and failed; SIGNOFF REQUESTED displays Sign-off requested; SIGNED OFF displays Signed off; DEPLOYED displays Deployed; CANCELED and DECOMMISSIONED are terminal soft-delete states displayed as Canceled and Decommissioned.",
+      availableActions: "Workflow transitions available to this actor for the current revision. An empty list means no transition is available. Edit, trash and recovery permissions are separate. The server verifies each submitted action again.",
+      effectiveStatus: "Display and filter status. If evaluation evidence expires, an evaluated revision can return to Evaluation ready. F5 configuration does not attest to business traffic.",
+      status: "Stored workflow state. Display effectiveStatus and use availableActions for the actions on this revision.",
       custodian: "Display name of the record owner.",
       approver: "Display name recorded for this record's approval workflow.",
       updated: "Last modification timestamp, displayed in Last Modified.",
@@ -324,7 +351,8 @@ export const workflowFields = {
     mode: "Managed scanner reference uses block mode.",
   }),
   F5Binding: fields(backend, {
-    evaluationProjectId: "Isolated acceptance project for this revision.",
+    projectPurpose: "External project, evaluation candidate or verified deployment. A managed Profile promotes its own candidate only after sign-off.",
+    evaluationProjectId: "F5 candidate Project for this revision. Promotion uses the same Project ID. A new Profile revision gets its own candidate.",
     managedIds: "Guardrails verified on this project and managed by the Profile.",
     sourceId: "F5 connection fingerprint used to match the linked resource.",
     scannerId: "ID of the linked Scanner for a Guardrail.",
@@ -333,7 +361,7 @@ export const workflowFields = {
     projectId: "ID of the linked Project for a Profile.",
     packageId: "F5 Guardrail Package ID for an imported package entry.",
   }),
-  PolicyBinding: providerRef,
+  PolicyBinding: { ...providerRef, ...fields("Profile validation and sign-off.", { members: "Frozen legacy package scanner versions." }) },
   Binding: fields(`${detail} Backend status and approved references.`, {
     draftSyncedAt: "Timestamp of successful synchronization of the draft.",
     f5: "F5 link metadata for the selected revision.",
@@ -345,6 +373,9 @@ export const workflowFields = {
     guardrailId: "NeMo Guardrail ID for a Marketplace Profile.",
     draftRevision: "NeMo revision recorded for the saved Profile draft.",
     version: "Provider version string retained on the published binding.",
+    validationDigest: "SHA-256 of the reviewed revision, native identifiers and acceptance evidence.",
+    validatedRunId: "Provider acceptance run for this revision. Profiles require a passing result.",
+    evaluatedRefs: "Guardrail versions captured at Profile evaluation time.",
     publishedRefs: "Approved provider references keyed by Marketplace Guardrail ID.",
     released: "Marketplace recorded this provider configuration as released.",
   }),
@@ -353,7 +384,7 @@ export const workflowFields = {
   EvaluationRun: evaluations,
   ResourceEvaluation: evaluations,
   EvaluationEvidence: fields("Results → expanded evaluation evidence.", { source: "NeMo, F5 or Evaluate source of the evidence.", status: "Raw provider or Evaluate run status.", results: "Per-case evaluation outcomes.", failureReason: "Failure explanation when present; null is no reported reason." }),
-  EvaluationResult: fields("Results → Case, Result, Decision and Details columns, and Profile Results expanded test cases.", { caseId: "Provider case ID.", passed: "Whether the case met its expected outcome.", actualDecision: "Provider decision when available.", expectedDecision: "Expected allow/block decision from the provider case.", reason: "Reported detail or reason for the case outcome.", policyId: "Source policy ID used to attribute a case to its Guardrail in Profile Results.", name: "Human-readable provider test case name.", phase: "Input or output case phase.", latencyMs: "Provider-measured case latency in milliseconds.", matchedRuleIds: "Rule IDs that matched, used to count multi-rule matches in Guardrail interaction." }),
+  EvaluationResult: fields("Evaluation evidence retained for report details.", { caseId: "Provider case ID.", input: "Optional case input retained as evaluation evidence.", passed: "Whether the case met its expected outcome.", actualDecision: "Provider decision when available.", expectedDecision: "Expected allow/block decision from the provider case.", reason: "Reported detail or reason for the case outcome.", policyId: "Source policy ID used to attribute a case to its Guardrail in Profile Results.", name: "Human-readable provider test case name.", phase: "Input or output case phase.", latencyMs: "Provider-measured case latency in milliseconds.", matchedRuleIds: "Rule IDs that matched, used to count multi-rule matches in Guardrail interaction." }),
   ProfileEvaluationReport: {
     ...fields("Profile Results → Overall performance, Guardrail breakdown and Guardrail interaction.", {
       metrics: "Overall performance metrics calculated from the provider run.",
@@ -361,7 +392,7 @@ export const workflowFields = {
       interaction: "Counts describing how Guardrails interacted during the acceptance run.",
     }),
     ...under("metrics", fields("Profile Results → Overall performance metrics table.", {
-      accuracy: "Overall compliance percentage reported by the provider.", precision: "True positives divided by predicted blocked cases; null when not computable.",
+      accuracy: "Provider accuracy or compliance percentage, otherwise the percentage of correct labelled decisions. Null when unavailable.", precision: "True positives divided by predicted blocked cases; null when not computable.",
       recall: "True positives divided by expected blocked cases; null when not computable.", f1: "Harmonic mean of precision and recall; null when unavailable.",
       falsePositiveRate: "False positives divided by all expected-allow cases, as a percentage.", p95LatencyMs: "Provider P95 case latency in milliseconds.",
     })),
@@ -377,12 +408,12 @@ export const workflowFields = {
     ...fields("Bundled V3 workbench state and record views.", {
       state: "Authorized workspace content.",
       approvers: "Sign-Off Approver choices for this unit: configured User Admin account names, or demo sample names when role switching is enabled.",
-      upstreams: "Configured provider endpoints keyed by nemo, f5 and evaluation, each with its actual host and whether it is a loopback (local/mock) address.",
+      upstreams: "Configured provider endpoints keyed by nemo, f5 and evaluation, each with its actual host and loopback indicator.",
       "upstreams.host": "Host (and port) of the configured provider endpoint.",
-      "upstreams.local": "True when the endpoint is a loopback address (localhost, 127.0.0.1 or ::1), which usually indicates a local mock service.",
+      "upstreams.local": "True when the endpoint is a loopback address. Read evaluationMock separately for the active evaluator.",
       "state.entities": "Visible Guardrails and Profiles.",
       "state.audit": "Visible configuration history.",
-      evaluationJobs: "Provider acceptance submissions keyed by stable evaluation task ID.",
+      evaluationJobs: "Evaluation submissions keyed by task ID. Each external provider candidate has its own task ID and status.",
       acceptedEvaluation: "Accepted task ID returned by an evaluation submission or replay.",
       jobs: "Current provider tasks keyed by Marketplace resource ID.",
       bindings: "Provider links keyed by resourceId@businessVersion. Provider versions are strings; business revisions are integers.",
@@ -395,6 +426,7 @@ export const workflowFields = {
   ProfileUsage: fields("Guardrail detail → Used by Profiles (deployed references only).", { id: "Marketplace Profile ID used to open its detail.", name: "Profile display name.", draftReference: "The current Profile configuration also includes this Guardrail.", deployedReference: "The deployed Profile configuration includes this Guardrail. Always true for entries in this list." }),
   BusinessVersion: fields(versions, { version: "Recorded Marketplace business version number.", isCurrent: "Identifies the current working version.", isDeployed: "Identifies the currently deployed business version." }),
   BusinessVersionList: { ...context, items: field("Distinct recorded Marketplace business versions, newest first. Provider-native versions are available in resource detail where supplied.", "All versions list. Read version, isCurrent and isDeployed for each row.") },
+  TrashPurge: { ...context, ...fields(detail, { ids: "Deleted backup IDs confirmed by the server." }) },
   ResourceMutation: { ...detailFields, ...fields(backend, { jobId: "Current job ID, or null when no job was created.", jobUrl: "Relative status URL for the current job, or null when no job exists." }) },
   JobList: listFields,
   EvaluationList: listFields,

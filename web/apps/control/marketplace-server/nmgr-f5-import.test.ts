@@ -3,6 +3,9 @@ import { expect, it, vi } from "vitest";
 import { NmgrService, type NmgrDocument, type NmgrActor } from "./nmgr";
 import { assertOpenApiSchema } from "./test-utils/openapi";
 import { DeploymentError } from "./diagnostics";
+import { candidateManifest, type Candidate } from "./evaluation-candidate";
+import { indexBindings } from "./nmgr-created-resources";
+import { purgeBackup } from "./nmgr-trash";
 
 const actor: NmgrActor = { id: "user", name: "User", role: "User", unit: "ISS" };
 const scannerId = "11111111-1111-4111-8111-111111111111";
@@ -30,6 +33,12 @@ async function passManagedProfile(f: ReturnType<typeof fixture>, id: string) {
   const doc = (await f.db.readDocument<NmgrDocument>())!;
   const profile = doc.state.entities.find(entity => entity.id === id)!;
   profile.status = "TEST PASSED";
+  doc.creations = { [id]: [{ provider: "F5", kind: "Profile", sourceId: profile.sourceInstanceId!,
+    id: "evaluation-project", friendlyId: "mp-" + id + "-v1", name: profile.name }] };
+  doc.bindings[id + "@1"] = { validatedRunId: "f5-profile-eval", f5: { sourceId: profile.sourceInstanceId!, projectId: "evaluation-project",
+    evaluationProjectId: "evaluation-project", projectPurpose: "EVALUATION" },
+    evaluatedRefs: { [profile.refs[0]!]: { policyId: scannerId, policyVersion: versionId, enabledRuleIds: [], enabledRails: [],
+      f5: { id: scannerId, version: versionId, direction: "request", enabled: true, blocking: true, mode: "block" } } } };
   profile.runs = [{ id: "f5-profile-eval", version: profile.version, configurationRevision: profile.configurationRevision ?? 0, base: null, dataset: "f5-cases.json",
     datasetSource: "custom", passed: true, start: "2026-12-17T09:00:00Z", end: "2026-12-17T09:01:00Z", cases: 1, tester: "IT Admin",
     evidence: { source: "F5", status: "passed", results: [{ caseId: "case-1", passed: true, expectedDecision: "block", actualDecision: "block" }], failureReason: null },
@@ -45,6 +54,7 @@ it("imports every page, exact versions and disabled/unresolved Project bindings 
   expect(project.imported?.f5?.scannerBindings).toEqual(f.responses[`/projects/${projectId}`].project.config.scanners);
   expect(project.refs).toEqual([]); expect(project.deployed).toBeNull();
   expect(project.imported?.f5?.deploymentStatus).toBe("draft");
+  expect(project).toMatchObject({ effectiveStatus: "DRAFT", status: "DRAFT", deployed: null });
   expect(JSON.stringify(await f.db.readDocument())).not.toContain("NEVER_PERSIST");
   expect((await f.service.importF5Resources(actor)).state.entities.map(e => e.id)).toEqual(view.state.entities.map(e => e.id));
   expect(f.remote.request.mock.calls.every(call => call.length === 1)).toBe(true);
@@ -131,7 +141,7 @@ it("replays the F5 console package and five projects across two pages", async ()
   expect(profiles.every(e => e.imported?.available && e.imported.f5?.packageBindings[0]?.id === packageId)).toBe(true);
 });
 
-it("archives a missing import for the Approver and preserves it across re-imports", async () => {
+it("protects a missing import and makes it available again when F5 returns it", async () => {
   const f = fixture();
   const approver: NmgrActor = { ...actor, role: "User Admin" };
   const first = await f.service.importF5Resources(approver);
@@ -144,12 +154,10 @@ it("archives a missing import for the Approver and preserves it across re-import
   const catalog = f.responses["/projects?limit=100"];
   f.responses["/projects?limit=100"] = { projects: [] };
   const missing = await f.service.importF5Resources(approver);
-  const archived = await archive(missing.revision);
-  expect(archived.state.entities.find(e => e.id === id)).toMatchObject({ status: "DECOMMISSIONED", name: "Real Project" });
-  expect(archived.state.audit.some(entry => entry.entity === id && entry.action.includes("Old import"))).toBe(true);
+  await expect(archive(missing.revision)).rejects.toThrow(/managed in F5/);
   f.responses["/projects?limit=100"] = catalog;
   const refreshed = await f.service.importF5Resources(approver);
-  expect(refreshed.state.entities.filter(e => e.id === id)).toEqual(archived.state.entities.filter(e => e.id === id));
+  expect(refreshed.state.entities.find(e => e.id === id)?.imported?.available).toBe(true);
   expect(nemo.request).not.toHaveBeenCalled();
 });
 
@@ -188,6 +196,48 @@ it("keeps NeMo operations available during F5 network waits and rejects stale F5
   f.remote.request.mockImplementationOnce(async path => { const result = await request(path); await f.service.importF5Resources(actor); return result; });
   await expect(f.service.importF5Resources(actor)).rejects.toThrow(/changed during import/);
 });
+it("never imports an F5 evaluation as a second record while creating, after NeMo wins, or after purge", async () => {
+  const f = fixture();
+  await f.service.command(actor, { type: "create", requestId: crypto.randomUUID(), expectedRevision: 0,
+    draft: { id: "managed-gr", kind: "Guardrail", name: "Real Scanner", description: "Protect secrets", location: "ALL",
+      mandatory: false, refs: [], attributes: { bu: "", agent: "", data: "" }, threshold: 5 } }, { request: vi.fn() });
+  const doc = (await f.db.readDocument<NmgrDocument>())!;
+  const gr = doc.state.entities[0]!;
+  gr.provider = "NeMo";
+  const candidate: Candidate = {
+    id: "candidate", session: "session", submission: "submission", origin: "evaluation", source: "source-a",
+    provider: "F5", revision: 1, expires: Date.now() + 60000,
+    selection: { target: "target", revision: "rev", dataset_id: "ds", dataset_version: 1 },
+    job: { actor: "tech", phase: "f5-scanner-create", status: "pending", started: new Date().toISOString() },
+    binding: {}, lease: { token: "token", until: Date.now() + 60000 },
+  };
+  doc.providerReviews = { "managed-gr@1": { candidates: [candidate] } };
+  await f.db.writeDocument("", doc);
+  await expect(f.service.importF5Resources(actor)).rejects.toMatchObject({ code: "f5_import_conflict", status: 409 });
+  expect((await f.service.snapshot(actor)).state.entities).toHaveLength(1);
+  candidate.job.phase = "f5-project-create";
+  candidate.binding.f5 = { sourceId: "source-a", scannerId, versionId, projectPurpose: "EVALUATION" };
+  await f.db.writeDocument("", doc);
+  await expect(f.service.importF5Resources(actor)).rejects.toMatchObject({ code: "f5_import_conflict" });
+  delete candidate.lease;
+  candidate.job.status = "done";
+  Object.assign(candidate.binding.f5, { evaluationProjectId: projectId, projectId });
+  await f.db.writeDocument("", doc);
+  expect((await f.service.importF5Resources(actor)).state.entities.map(e => e.id)).toEqual([gr.id]);
+  // Re-test replaces the active candidates. A retained manifest is enough
+  // to suppress an old candidate even without a verified creation receipt.
+  doc.providerReviews["managed-gr@1"] = { manifests: { first: candidateManifest(gr, candidate) } };
+  gr.status = "DEPLOYED"; gr.deployed = 1;
+  doc.bindings["managed-gr@1"] = { policyId: "chosen-policy", released: true };
+  await f.db.writeDocument("", doc);
+  expect((await f.service.importF5Resources(actor)).state.entities.map(e => e.id)).toEqual([gr.id]);
+  purgeBackup(doc, gr, indexBindings(doc));
+  doc.state.entities = [];
+  await f.db.writeDocument("", doc);
+  expect((await f.service.importF5Resources(actor)).state.entities).toEqual([]);
+  const otherSource = new NmgrService(f.db, "test", { ...f.remote, sourceId: "source-b" });
+  expect((await otherSource.importF5Resources(actor)).state.entities).toHaveLength(2);
+});
 it("pins a new managed Profile to an imported published Scanner without inventing scanner content", async () => {
   const f = fixture(); const initial = await f.service.importF5Resources(actor);
   const scanner = initial.state.entities.find(e => e.kind === "Guardrail")!;
@@ -215,7 +265,7 @@ it("keeps frozen published versions approvable and deployable after a newer draf
   expect(approved.state.entities.find(e => e.id === scanner.id)?.deployed).toBeNull();
   expect(approved.state.entities.find(e => e.id === "frozen-profile")?.deployed).toBeNull();
   const deployed = await f.service.command({ ...actor, id: "tech", role: "IT Admin" }, { type: "action", action: "deploy", id: "frozen-profile", requestId: crypto.randomUUID(), expectedRevision: approved.revision }, nemo);
-  expect(deployed.jobs["frozen-profile"]).toMatchObject({ phase: "f5-project-create", status: "pending" });
+  expect(deployed.jobs["frozen-profile"]).toMatchObject({ phase: "f5-profile-promote", status: "pending" });
   expect(deployed.bindings["frozen-profile@1"]?.publishedRefs?.[scanner.id]?.f5?.version).toBe(versionId);
   const doc = (await f.db.readDocument<NmgrDocument>())!;
   delete doc.jobs["frozen-profile"]; await f.db.writeDocument("", doc);
@@ -279,9 +329,19 @@ it("resolves UAT defaults through vendor expansion and keeps enabled rules separ
   expect(view.state.entities.filter(e => e.kind === "Guardrail")).toHaveLength(3);
   const profile = view.state.entities.find(e => e.kind === "Profile")!;
   expect(profile.refs).toEqual([gr.id]);
-  expect(catalogStatus(profile)).toBe("Configured");
-  project.deploymentStatus = "deployed";
+  expect(catalogStatus(profile)).toBe("DRAFT");
+  expect(catalogStatus(gr)).toBe("DEPLOYED");
+  expect(profile).toMatchObject({ status: "DRAFT", deployed: null, deployedRefs: [], location: "ALL", attributes: { bu: "ALL", agent: "ALL", data: "ALL" } });
+  expect(view.bindings[`${profile.id}@1`]).toMatchObject({ released: false, f5: { projectPurpose: "EXTERNAL" } });
+  project.deploymentStatus = "live";
   const updated = await f.service.importF5Resources(actor);
   expect(updated.state.entities.find(e => e.id === profile.id)).toMatchObject({ status: "DEPLOYED", deployedRefs: [gr.id] });
+  const confirmed = updated.state.entities.find(e => e.id === profile.id)!.imported!;
+  f.responses["/projects?limit=100"].projects[0].deploymentStatus = "draft";
+  const conflict = await f.service.importF5Resources(actor);
+  expect(conflict.state.entities.find(e => e.id === profile.id)?.imported).toEqual(confirmed);
+  delete project.deploymentStatus;
+  const missing = await f.service.importF5Resources(actor);
+  expect(missing.state.entities.find(e => e.id === profile.id)?.imported).toEqual(confirmed);
   assertOpenApiSchema("Workspace", updated);
 });

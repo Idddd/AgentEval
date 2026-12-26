@@ -12,6 +12,7 @@ function fixture() {
   let saved: NmgrDocument | undefined;
   const policies = new Map<string, any>(), profiles = new Map<string, any>(), calls: { path: string; method: string; body: any }[] = [];
   let loseWrite = false;
+  const profileRuns = new Map<string, any>();
   const db = { exclusive: <T>(fn: () => Promise<T>) => fn(), readDocument: async <T>(_id: string) => structuredClone(saved) as T | undefined, writeDocument: async (_id: string, value: unknown) => { saved = structuredClone(value as NmgrDocument); } };
   const remote = { async request(path: string, method = "GET", body?: any): Promise<any> {
     calls.push({ path, method, body: structuredClone(body) });
@@ -30,6 +31,16 @@ function fixture() {
     if (parts[1] === "policies") { const p = policies.get(id); return { id: "run-1", policyId: id, revision: p.revision, status: "passed", results: p.definition.tests.map((c: any) => ({ caseId: c.id, passed: true })) }; }
     if (path === "/guardrails" && method === "POST") { const id = crypto.randomUUID(); profiles.set(id, { id, ...body, draftRevision: 1 }); if (loseWrite) { loseWrite = false; throw new Error("lost response"); } return structuredClone(profiles.get(id)); }
     if (parts[1] === "guardrails" && parts.length === 3) { const p = profiles.get(id); if (!p) throw new StoreError(404, "missing"); if (method === "PATCH") { if (p.draftRevision !== body.expectedDraftRevision) throw new StoreError(409, "revision conflict"); Object.assign(p, body, { draftRevision: p.draftRevision + 1 }); } return structuredClone(p); }
+    if (parts[1] === "guardrails" && path.endsWith("/test-runs") && method === "POST") {
+      const run = { id: crypto.randomUUID(), guardrailId: id, sourceDraftRevision: profiles.get(id).draftRevision,
+        subject: parts[3] === "versions" ? "version" : "draft", guardrailVersion: parts[4],
+        testModelRules: true, status: "passed", results: [{ caseId: "test-block", expectedDecision: "block", actualDecision: "block", passed: true }] };
+      profileRuns.set(run.id, run);
+      return structuredClone(run);
+    }
+    if (parts[1] === "test-runs" && parts.length === 3 && profileRuns.has(id)) return structuredClone(profileRuns.get(id));
+    if (parts[1] === "guardrails" && path.endsWith("/publish")) return { guardrailId: id, version: "frozen-1" };
+    if (parts[1] === "guardrails" && path.endsWith("/versions/frozen-1/release")) return { status: "ready", version: "frozen-1" };
     throw new Error(`Unexpected ${method} ${path}`);
   } };
   const service = new NmgrService(db, "test");
@@ -54,6 +65,99 @@ it("creates a NeMo unpublished draft after Tech selection and reuses it for eval
   expect(tested.bindings[`${draft.id}@1`]?.policyId).toBe(binding.policyId);
   expect(f.policies.size).toBe(1);
 });
+it("upgrades only matching historical NeMo results and persists the upgrade on the next write", async () => {
+  const f = fixture();
+  await f.command(user, { type: "create", draft });
+  await f.command(tech, { type: "action", id: draft.id, action: "implement", provider: "NeMo", config });
+  await f.command(tech, { type: "evaluate", id: draft.id, dataset: "cases", cases: [{ input: "secret", expected: "block", phase: "input" }] });
+  await f.finish();
+  const original = (await f.db.readDocument<NmgrDocument>("nmgr:test"))!;
+  const key = draft.id + "@1";
+  delete original.bindings[key]!.validatedRunId;
+  delete original.schemaVersion;
+  for (const mismatch of ["revision", "case", "job", "receipt"]) {
+    const altered = structuredClone(original);
+    if (mismatch === "revision") altered.bindings[key]!.revision = 20;
+    if (mismatch === "case") altered.jobs[draft.id]!.definition.tests[0].id = "unrelated";
+    if (mismatch === "job") altered.jobs[draft.id]!.runId = "another-run";
+    if (mismatch === "receipt") altered.schemaVersion = 1;
+    await f.db.writeDocument("nmgr:test", altered);
+    expect((await f.service.snapshot(user)).state.entities[0]?.effectiveStatus).toBe("TEST READY");
+    await expect(f.command(user, { type: "action", id: draft.id, action: "request" })).rejects.toThrow(/provider validation/);
+  }
+  await f.db.writeDocument("nmgr:test", { ...original, schemaVersion: 2 });
+  await expect(f.service.snapshot(user)).rejects.toThrow(/newer Marketplace version/);
+  await expect(f.command(user, { type: "action", id: draft.id, action: "request" })).rejects.toThrow(/newer Marketplace version/);
+  expect((await f.db.readDocument<NmgrDocument>("nmgr:test"))?.schemaVersion).toBe(2);
+  await f.db.writeDocument("nmgr:test", original);
+  const snapshot = await f.service.snapshot(user);
+  expect(snapshot.state.entities[0]?.effectiveStatus).toBe("TEST PASSED");
+  expect((await f.db.readDocument<NmgrDocument>("nmgr:test"))!.schemaVersion).toBeUndefined();
+  await f.command(user, { type: "action", id: draft.id, action: "request" });
+  const saved = (await f.db.readDocument<NmgrDocument>("nmgr:test"))!;
+  expect(saved.schemaVersion).toBe(1);
+  expect(saved.bindings[key]?.validatedRunId).toBe(original.jobs[draft.id]!.runId);
+});
+
+it("allows only Tech to rebuild an unverified signed Guardrail with no executable configuration", async () => {
+  const f = fixture();
+  const id = draft.id;
+  await f.command(user, { type: "create", draft });
+  const doc = (await f.db.readDocument<NmgrDocument>("nmgr:test"))!;
+  const guard = doc.state.entities[0]!;
+  guard.status = "SIGNED OFF";
+  guard.signedBy = approver.name;
+  doc.requestors[id] = user.id;
+  await f.db.writeDocument("nmgr:test", doc);
+  const configure = { type: "action", id, action: "implement", config };
+  await expect(f.command(user, configure)).rejects.toMatchObject({ status: 403 });
+  await expect(f.command(tech, { type: "action", id, action: "deploy" })).rejects.toMatchObject({ status: 409 });
+  const saved = await f.command(tech, configure);
+  expect(saved.state.entities[0]).toMatchObject({ status: "TEST READY", config });
+  expect(saved.state.entities[0]!.signedBy).toBeUndefined();
+  expect((await f.db.readDocument<NmgrDocument>("nmgr:test"))!.requestors[id]).toBeUndefined();
+  await expect(f.command(tech, { type: "action", id, action: "deploy" })).rejects.toMatchObject({ status: 403 });
+});
+
+it("recovers a rejected legacy release and validates the draft and frozen Profile before release", async () => {
+  const f = fixture();
+  await f.command(user, { type: "create", draft });
+  await f.command(tech, { type: "action", id: draft.id, action: "implement", provider: "NeMo", config });
+  const doc = (await f.db.readDocument<NmgrDocument>("nmgr:test"))!;
+  const guard = doc.state.entities[0]!;
+  guard.status = "SIGNED OFF";
+  guard.runs = [{ id: "legacy", version: 1, configurationRevision: guard.configurationRevision ?? 0, base: null,
+    dataset: "independent", passed: true, start: guard.updated, end: guard.updated, cases: 1, tester: "IT Admin",
+    evidence: { source: "Evaluate", status: "COMPLETED", results: [{ caseId: "1", passed: true }], failureReason: null } }];
+  doc.jobs[draft.id] = { phase: "policy-publish", actor: tech.id, started: guard.updated, status: "failed" };
+  await f.db.writeDocument("nmgr:test", doc);
+  await expect(f.command(tech, { type: "action", id: draft.id, action: "deploy" })).rejects.toThrow(/provider validation/);
+  await f.command(tech, { type: "evaluate", id: draft.id, dataset: "provider", cases: [{ input: "secret", expected: "block", phase: "input" }] });
+  const checked = await f.finish();
+  expect(checked.state.entities[0]?.status).toBe("TEST PASSED");
+  expect(checked.state.entities[0]?.runs.map(run => run.evidence?.source)).toEqual(["NeMo", "Evaluate"]);
+  async function release(id: string) {
+    await f.command(user, { type: "action", action: "request", id });
+    await f.command(approver, { type: "action", action: "approve", id });
+    await f.command(tech, { type: "action", action: "deploy", id });
+    const result = await f.finish(id);
+    expect(result.jobs[id]?.status, result.jobs[id]?.message).toBe("done");
+    expect(result.state.entities.find(item => item.id === id)?.status).toBe("DEPLOYED");
+    return result;
+  }
+  await release(draft.id);
+  const id = "release-profile";
+  await f.command(user, { type: "create", draft: { ...draft, id, kind: "Profile", refs: [draft.id] } });
+  await f.command(user, { type: "action", action: "request-evaluation", id });
+  await f.command(tech, { type: "evaluate", id, dataset: "Profile acceptance suite" });
+  const evaluated = await f.finish(id);
+  const accepted = evaluated.bindings[id + "@1"]?.validatedRunId;
+  expect(accepted).toBeTruthy();
+  const released = await release(id);
+  expect(released.bindings[id + "@1"]?.validatedRunId).toBe(accepted);
+  expect(released.state.entities.find(item => item.id === id)?.runs).toHaveLength(3);
+});
+
 it("journals ambiguous Policy creation and reconciles by stable ID without creating again", async () => {
   const f = fixture(); f.lose();
   await f.command(user, { type: "create", draft });
@@ -73,7 +177,11 @@ it("rejects prose custom configuration before changing state or calling NeMo, th
   expect(await f.service.snapshot(tech)).toEqual(before);
   expect(f.calls).toHaveLength(0);
   const definition = { schema_version: 1, kind: "Policy", rules: [{ id: "control", stages: ["input"], detector: { ref: "text/keyword", version: "1.0.0", parameters: { detector_options: { terms: ["secret"] } } }, on_match: { action: "block" } }], tests: [] };
-  const saved = await f.command(tech, { type: "action", id: draft.id, action: "implement", provider: "NeMo", config: { ...config, scannerType: "custom", content: JSON.stringify(definition) } });
+  const customConfig = { ...config, direction: "response", scannerType: "custom", content: JSON.stringify(definition) };
+  await expect(f.command(tech, { type: "action", id: draft.id, action: "implement", provider: "NeMo",
+    config: { ...customConfig, content: JSON.stringify({ ...definition, rules: [{ id: "control" }] }) } })).rejects.toThrow(/rule stages/);
+  const saved = await f.command(tech, { type: "action", id: draft.id, action: "implement", provider: "NeMo", config: customConfig });
+  expect(saved.state.entities.find(entity => entity.id === draft.id)?.config?.direction).toBe("request");
   expect(saved.jobs[draft.id]?.status).toBe("done");
   expect(f.policies.size).toBe(1);
   expect([...f.policies.values()][0].definition.rules).toEqual(definition.rules);
@@ -91,6 +199,10 @@ it("creates Profile on Save and preserves its ID through approval and release se
   const evaluated = (await f.db.readDocument<NmgrDocument>("nmgr:test"))!;
   const profile = evaluated.state.entities.find(entity => entity.id === p.id)!;
   profile.status = "TEST PASSED";
+  const ref = profile.refs[0]!;
+  const released = evaluated.bindings[ref + "@1"]!;
+  Object.assign(evaluated.bindings[profile.id + "@1"]!, { validatedRunId: "profile-eval",
+    evaluatedRefs: { [ref]: { policyId: released.policyId, policyVersion: released.publishedVersion, enabledRuleIds: released.ruleIds, enabledRails: released.rails } } });
   profile.runs = [{ id: "profile-eval", version: profile.version, configurationRevision: profile.configurationRevision ?? 0, base: null,
     dataset: "Profile acceptance suite", passed: true, start: new Date().toISOString(), end: new Date().toISOString(), cases: 1, tester: "IT Admin",
     evidence: { source: "NeMo", status: "passed", results: [{ caseId: "case-1", passed: true }], failureReason: null },

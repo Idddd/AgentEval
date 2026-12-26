@@ -38,6 +38,30 @@ const unavailable = () =>
   );
 export class ConnectionStore {
   constructor(private directory: string) {}
+  // Independent from demo connection backups. A backup must never enable mock
+  // evaluation, and authenticated deployments never load the demo credentials.
+  async evaluationMode(): Promise<"real" | "mock"> {
+    try {
+      const mode = await readFile(join(this.directory, "evaluation-mode"), "utf8");
+      if (mode === "mock" || mode === "real") return mode;
+      throw unavailable();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return "real";
+      throw unavailable();
+    }
+  }
+  async saveEvaluationMode(mode: "real" | "mock") {
+    const temp = join(this.directory, `evaluation-mode-${randomUUID()}.tmp`);
+    try {
+      await mkdir(this.directory, { recursive: true, mode: 0o700 });
+      await writeFile(temp, mode, { flag: "wx", mode: 0o600 });
+      await rename(temp, join(this.directory, "evaluation-mode"));
+    } catch {
+      throw unavailable();
+    } finally {
+      await rm(temp, { force: true }).catch(() => {});
+    }
+  }
   private get file() {
     return join(this.directory, "connection.json");
   }

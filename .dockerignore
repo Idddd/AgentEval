@@ -1,4 +1,10 @@
 .git
+.dsh-run
+.dsh-plugins
+local-setup
+output
+docs/build
+docs/uat/*-uat-api-evidence*
 .tmp
 .worktrees
 .venv

@@ -1,4 +1,4 @@
-import { statusLabel } from "./status-label";
+import { lifecycleStatusLabel } from "./status-label";
 import { useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -104,7 +104,7 @@ export function OperationHistory({
                   <span
                     className={`nm-badge ${["SIGNED OFF", "DEPLOYED", "TEST PASSED"].includes(item.status) ? "good" : item.status === "TEST FAILED" ? "bad" : ""}`}
                   >
-                    {statusLabel(item.status)}
+                    {lifecycleStatusLabel(item.status, item.kind)}
                   </span>
                 </td>
                 <td>{item.unit}</td>

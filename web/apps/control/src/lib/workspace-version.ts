@@ -1,10 +1,10 @@
 import type { LocationRewrite } from "@tanstack/react-router";
 
-export type WorkspaceVersion = "v1" | "v2" | "v2-mock" | "v3";
+export type WorkspaceVersion = "v2" | "v2-mock" | "v3";
 
 export function workspaceVersion(href: string): WorkspaceVersion {
   const prefix = new URL(href, "http://localhost").pathname.match(/^\/(v1|v2-mock|v2|v3)(?=\/|$)/);
-  return prefix ? prefix[1] as WorkspaceVersion : "v2";
+  return prefix && prefix[1] !== "v1" ? prefix[1] as WorkspaceVersion : "v2";
 }
 
 // Keep the existing route tree while exposing the workspaces at separate
@@ -16,7 +16,7 @@ export function createWorkspaceRewrite(): LocationRewrite {
       const internal = new URL(url);
       const prefix = internal.pathname.match(/^\/(v1|v2-mock|v2|v3)(?=\/|$)/);
       if (prefix) {
-        version = prefix[1] as WorkspaceVersion;
+        version = workspaceVersion(url.href);
         internal.pathname = internal.pathname.slice(prefix[0].length) || "/";
       }
       return internal;

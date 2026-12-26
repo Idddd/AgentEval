@@ -1,3 +1,5 @@
+import { serveScan } from "./evaluation-candidate";
+import { evaluationDeployment } from "./nmgr-connection-config";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -7,7 +9,7 @@ import { StoreError } from "./marketplace-db";
 import { databaseCacheKey, databaseConfig } from "./storage/config";
 import { DeploymentError, diagnosticResponse, reportFailure, upstreamFailure, type Component } from "./diagnostics";
 import { openDatabase } from "./storage/database";
-import { blocksEvaluation, NmgrService, type NmgrActor, type NmgrRemote } from "./nmgr";
+import { blocksEvaluation, NmgrService, type NmgrActor, type NmgrRemote, type NmgrDocument } from "./nmgr";
 import { createF5Client, f5Configuration } from "./f5-client";
 import { resumeEvaluations } from "./nmgr-evaluation-worker";
 import { dashboardTelemetry } from "./nmgr-dashboard";
@@ -17,6 +19,25 @@ import { currentActorPath, restBase } from "./nmgr-rest-contract";
 import { EvaluationError, guardrailEvaluation, type EvaluationAcceptance } from "./guardrail-evaluation";
 import { browserOriginsDocument, browserOriginsPath, browserOriginsSchema, browserOriginsStatus, crossOriginResource, deploymentBrowserOrigins } from "./nmgr-browser-origins";
 import { isTerminalStatus } from "../src/features/nmgr/model";
+
+function createNemoRemote(base: string | undefined, providerFetch: typeof fetch, providerHeaders: Record<string, string>): NmgrRemote {
+  return { ...(base ? { sourceId: createHash("sha256").update(base).digest("hex").slice(0, 16) } : {}), async request(path, method = "GET", body) {
+      // Paths originate exclusively in the workflow, never from client input.
+      let response: Response;
+      try { response = await providerFetch(`${base}${path}`, { method, redirect: "manual", signal: AbortSignal.timeout(20_000),
+        headers: { ...providerHeaders, Accept: "application/json", ...(body ? { "Content-Type": "application/json" } : {}) },
+        ...(body ? { body: JSON.stringify(body) } : {}) }); }
+      catch (error) { if (error instanceof DeploymentError) throw error; throw new DeploymentError("nemo", "nemo_unreachable", "Cannot reach NeMo. Check URL, DNS, network, TLS settings and authentication. Reconcile before retrying a write.", undefined, 502, error); }
+      if (!response.ok) throw await upstreamFailure("nemo", `nemo_http_${response.status}`, `NeMo rejected the operation (HTTP ${response.status}). Check token permissions, request configuration and NeMo logs. Reconcile before retrying a write.`, response);
+      // NeMo's DELETE endpoints return 204 with no body. A successful empty
+      // delete is a complete response, not an incompatible JSON payload.
+      if (method === "DELETE" && response.status === 204) return null;
+      if (!response.headers.get("content-type")?.includes("application/json")) throw await upstreamFailure("nemo", "nemo_response_invalid", "NeMo returned a non-JSON response. Check GUARD_API_URL, gateway routing and API compatibility.", response);
+      let result: any;
+      try { result = await response.json(); } catch (error) { throw new DeploymentError("nemo", "nemo_response_invalid", "NeMo returned invalid JSON. Check the gateway and API compatibility.", undefined, 502, error); }
+      return result;
+    } };
+}
 
 const stores = new Map<string, ReturnType<typeof openDatabase>>();
 const accountSchema = z.record(z.string().min(1), z.object({ name: z.string().min(1).max(160), role: z.enum(["User", "User Admin", "IT Admin"]), unit: z.string().min(1).max(100) }).strict());
@@ -61,6 +82,7 @@ export async function closeNmgrDatabase(env: NodeJS.ProcessEnv) {
 }
 export async function nmgrApi(request: Request, env = process.env, fetcher: typeof fetch = fetch): Promise<Response> {
   const url = new URL(request.url);
+  env = evaluationDeployment(env);
   if (!url.pathname.startsWith(`${restBase}/`)) return nmgrWorkspaceApi(request, env, fetcher);
   const dispatch = (accepted: Request) => nmgrRestApi(accepted, (legacy, dashboard) => nmgrWorkspaceApi(legacy, env, fetcher, dashboard));
   const origin = request.headers.get("origin");
@@ -80,13 +102,25 @@ export async function nmgrApi(request: Request, env = process.env, fetcher: type
   }
 }
 
-async function nmgrWorkspaceApi(request: Request, env: NodeJS.ProcessEnv, fetcher: typeof fetch, dashboard?: DashboardRequest): Promise<Response> {
+export async function checkEvaluationSwitch(request: Request, env: NodeJS.ProcessEnv, fetcher: typeof fetch, action: "inspect" | "switch" = "switch") {
+  const actorRequest = new Request(new URL(currentActorPath, request.url), { headers: request.headers });
+  return nmgrWorkspaceApi(actorRequest, env, fetcher, undefined, action);
+}
+
+async function nmgrWorkspaceApi(request: Request, env: NodeJS.ProcessEnv, fetcher: typeof fetch, dashboard?: DashboardRequest, switching?: "inspect" | "switch"): Promise<Response> {
   const url = new URL(request.url);
   let component: Component = "runtime";
   try {
     const origin = request.headers.get("origin");
     const config = nmgrConfiguration(env);
     const accessMode = config.demo ? "demo" : config.localAccess ? "local" : "authenticated";
+    if (url.pathname === "/api/nmgr/evaluation/v1/scans") {
+      // Never send the Runner Bearer token upstream. Only service identities may execute a scan.
+      const workerFetch = config.demo || config.localAccess || hasNemoCredentials(env) ? nemoServiceFetch(env, fetcher)
+        : async () => { throw new StoreError(503, "Configure a NeMo service identity for draft scans."); };
+      return await serveScan(request, env, await store(env), config.workspace, createNemoRemote(config.base, workerFetch, {}),
+        config.f5 ? createF5Client(config.f5, fetcher) : undefined);
+    }
     const currentActor = url.pathname === currentActorPath;
     const origins = url.pathname === browserOriginsPath;
     const saveOrigins = origins && request.method === "PUT";
@@ -94,7 +128,7 @@ async function nmgrWorkspaceApi(request: Request, env: NodeJS.ProcessEnv, fetche
     const updateOrigins = saveOrigins || restoreOrigins;
     const resource = url.searchParams.get("resource");
     const evaluation = url.pathname === "/api/nmgr/guardrail-evaluation";
-    if (origins && (config.demo || config.localAccess)) throw new StoreError(403, "Only authenticated Tech can configure browser origins in strict V3.");
+    if (origins && (config.demo || config.localAccess)) throw new StoreError(403, "Only authenticated Tech can configure browser origins.");
     if (!dashboard && !evaluation && (url.search && (url.pathname !== "/api/nmgr/workspace" || [...url.searchParams].length !== 1 || !resource || !/^[a-z][a-z0-9-]{2,63}$/.test(resource)) || !["/api/nmgr/workspace", "/api/nmgr/commands", "/api/nmgr/ready", browserOriginsPath, currentActorPath].includes(url.pathname))) throw new StoreError(404, "Route not found.");
     if (url.pathname === "/api/nmgr/ready" && request.method === "GET") {
       component = "database";
@@ -154,6 +188,16 @@ async function nmgrWorkspaceApi(request: Request, env: NodeJS.ProcessEnv, fetche
       canDrive = identity.effectivePermissions.policies === "write" && identity.effectivePermissions.guardrails === "write";
       actor = { id: identity.userId, ...mapping };
     }
+    if (switching) {
+      if (actor.role !== "IT Admin" || !canDrive || config.localAccess)
+        throw new StoreError(403, "Only Tech with write access can switch Evaluation.");
+      if (switching === "inspect") return reply({ actor, accessMode });
+      component = "database";
+      const doc = await (await store(env)).readDocument<NmgrDocument>(`nmgr:${config.workspace}`);
+      if (Object.values(doc?.providerReviews ?? {}).some(review => review.candidates?.some(c => c.job.status === "pending")) ||
+          Object.values(doc?.jobs ?? {}).some(job => job.status === "pending" || job.inflight))
+        throw new StoreError(409, "Wait for pending evaluations and releases to finish before switching Evaluation.");
+    }
     if (currentActor) return reply({ actor, accessMode });
     // Sign-off approver routing. Demo mode offers the sample names used by the
     // legacy form; strict/local mode offers real User Admin accounts in the unit.
@@ -187,14 +231,20 @@ async function nmgrWorkspaceApi(request: Request, env: NodeJS.ProcessEnv, fetche
       return reply(browserOriginsStatus(deployment, candidate));
     }
     const database = await store(env);
-    const service = new NmgrService(database, config.workspace, config.f5 ? createF5Client(config.f5, fetcher) : undefined, config.f5Error ? { F5: config.f5Error } : undefined);
+    // Dashboard reads and approvals use the caller's NeMo permissions in strict mode.
+    const providerFetch = dashboard && accessMode === "authenticated" ? fetcher : (serviceFetch ?? fetcher);
+    const providerHeaders: Record<string, string> = (dashboard && accessMode === "authenticated") || !serviceFetch
+      ? { Authorization: request.headers.get("authorization")! } : {};
+    const remote = createNemoRemote(config.base, providerFetch, providerHeaders);
+    const service = new NmgrService(database, config.workspace, config.f5 ? createF5Client(config.f5, fetcher) : undefined, config.f5Error ? { F5: config.f5Error } : undefined,
+      { env, fetcher }, remote);
     if (evaluation) {
-      if (!config.demo && actor.role !== "IT Admin") throw new StoreError(403, "Only Tech may run or view independent Guardrail evaluations in strict V3.");
+      if (actor.role !== "IT Admin") throw new StoreError(403, "Only Tech can access the Evaluation service.");
       const snapshot = await service.snapshot(actor);
       return guardrailEvaluation(request, env, input => {
-        const item = snapshot.state.entities.find(record => record.id === input.guardrail && record.version === input.version && record.kind === "Guardrail" && !record.imported);
+        const item = snapshot.state.entities.find(record => record.id === input.guardrail && record.version === input.version && !record.imported);
         const job = item ? snapshot.jobs[item.id] : undefined;
-        if (!item || item.sourcePending || !item.provider || !["TEST READY", "TEST PASSED", "TEST FAILED", "DEPLOYED"].includes(item.status))
+        if (!item || item.sourcePending || !item.provider || !["TEST READY", "TEST PASSED", "TEST FAILED", "SIGNED OFF", "DEPLOYED"].includes(item.status))
           throw new EvaluationError(404, "evaluation_guardrail_missing", "The implemented guardrail revision was not found.");
         // Explicit targets run independently of draft sync. Applying their evidence is guarded under the workspace lock.
         if (write && !input.target && blocksEvaluation(job))
@@ -208,10 +258,6 @@ async function nmgrWorkspaceApi(request: Request, env: NodeJS.ProcessEnv, fetche
         };
       }, fetcher);
     }
-    // Dashboard reads and approvals use the caller's NeMo permissions in strict mode.
-    const providerFetch = dashboard && accessMode === "authenticated" ? fetcher : (serviceFetch ?? fetcher);
-    const providerHeaders: Record<string, string> = (dashboard && accessMode === "authenticated") || !serviceFetch
-      ? { Authorization: request.headers.get("authorization")! } : {};
     if (dashboard?.kind === "summary") {
       const snapshot = await service.snapshot(actor);
       const visible = snapshot.state.entities.filter(e => !dashboard.unit || e.unit === dashboard.unit);
@@ -243,22 +289,6 @@ async function nmgrWorkspaceApi(request: Request, env: NodeJS.ProcessEnv, fetche
           pendingApprovals: visible.filter(e => e.status === "SIGNOFF REQUESTED").length,
           failedJobs: visible.filter(e => ["failed", "uncertain"].includes(snapshot.jobs[e.id]?.status ?? "")).length } });
     }
-    const remote: NmgrRemote = { async request(path, method = "GET", body) {
-      // Paths originate exclusively in the workflow, never from client input.
-      let response: Response;
-      try { response = await providerFetch(`${config.base}${path}`, { method, redirect: "manual", signal: AbortSignal.timeout(20_000),
-        headers: { ...providerHeaders, Accept: "application/json", ...(body ? { "Content-Type": "application/json" } : {}) },
-        ...(body ? { body: JSON.stringify(body) } : {}) }); }
-      catch (error) { if (error instanceof DeploymentError) throw error; throw new DeploymentError("nemo", "nemo_unreachable", "Cannot reach NeMo. Check URL, DNS, network, TLS settings and authentication. Reconcile before retrying a write.", undefined, 502, error); }
-      if (!response.ok) throw await upstreamFailure("nemo", `nemo_http_${response.status}`, `NeMo rejected the operation (HTTP ${response.status}). Check token permissions, request configuration and NeMo logs. Reconcile before retrying a write.`, response);
-      // NeMo's DELETE endpoints return 204 with no body. A successful empty
-      // delete is a complete response, not an incompatible JSON payload.
-      if (method === "DELETE" && response.status === 204) return null;
-      if (!response.headers.get("content-type")?.includes("application/json")) throw await upstreamFailure("nemo", "nemo_response_invalid", "NeMo returned a non-JSON response. Check GUARD_API_URL, gateway routing and API compatibility.", response);
-      let result: any;
-      try { result = await response.json(); } catch (error) { throw new DeploymentError("nemo", "nemo_response_invalid", "NeMo returned invalid JSON. Check the gateway and API compatibility.", undefined, 502, error); }
-      return result;
-    } };
     if (dashboard?.kind === "profile-mode") {
       component = "nemo";
       return reply(await profileProtectionMode(database, config.workspace, actor, dashboard.id, remote, dashboard.command));
@@ -271,19 +301,18 @@ async function nmgrWorkspaceApi(request: Request, env: NodeJS.ProcessEnv, fetche
       if (!resource && request.headers.get("x-marketplace-import") === "f5") {
         component = "f5";
         if (config.f5Error) throw new DeploymentError("f5", config.f5Error.code, config.f5Error.message);
-        return reply({ ...await service.importF5Resources(actor), accessMode, upstreams });
+        return reply({ ...await service.importF5Resources(actor, canDrive), accessMode, upstreams });
       }
       if (!resource && request.headers.get("x-marketplace-import") === "true") {
         component = "nemo";
-        try { return reply({ ...await service.importResources(actor, remote), accessMode, upstreams }); }
+        try { return reply({ ...await service.importResources(actor, remote, canDrive), accessMode, upstreams }); }
         catch (error) { if (error instanceof z.ZodError) throw new DeploymentError("nemo", "nemo_catalog_invalid", "NeMo catalog or resource definitions are incompatible. Existing workspace data was retained."); throw error; }
       }
-      return reply(resource ? await service.resourceStatus(actor, resource, remote) : { ...resume(await service.snapshot(actor)), accessMode, approvers: approvers.length ? approvers : ["Control Unit Approver"], upstreams });
+      return reply(resource ? await service.resourceStatus(actor, resource, remote) : { ...resume(await service.snapshot(actor, canDrive)), accessMode, approvers: approvers.length ? approvers : ["Control Unit Approver"], upstreams });
     }
     if (!request.headers.get("content-type")?.startsWith("application/json")) throw new StoreError(415, "JSON is required.");
     const raw = await request.text();
-    // Profile evaluation may include a 1 MB JSON case file in addition to the
-    // envelope; keep headroom for JSON escaping while retaining a strict cap.
+    // Keep the request size bounded before parsing configuration data.
     if (Buffer.byteLength(raw) > 2_000_000) throw new StoreError(413, "Request is too large.");
     let command: unknown; try { command = JSON.parse(raw); } catch { throw new StoreError(422, "Invalid JSON."); }
     return reply({ ...resume(await service.command(actor, command, remote)), upstreams });

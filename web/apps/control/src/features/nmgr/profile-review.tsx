@@ -1,29 +1,24 @@
 import { ArrowLeft } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import type { Entity, EvaluationCase, ProfileEvaluationReport, Run, Status } from "./model";
+import { BenchmarkSummary, datasetLabel } from "./benchmark-summary";
+import { completeProfileReport, currentProfileEvaluation, evaluationRuns, type Entity, type ProfileEvaluationReport, type Run, type Status } from "./model";
 
 const percent = (value: number | null | undefined, ratio = false) => {
-  if (value === null || value === undefined) return "—";
+  if (value == null || !Number.isFinite(value)) return "-";
   const normalized = ratio ? value * 100 : value;
   const rounded = Math.round(normalized * 10) / 10;
   return `${rounded}%`;
 };
 
 const milliseconds = (value: number | null | undefined) =>
-  value === null || value === undefined ? "—" : `${Math.round(value)} ms`;
+  value == null || !Number.isFinite(value) ? "-" : `${Math.round(value)} ms`;
 
 export function currentProfileRun(item: Entity): Run | undefined {
-  return item.runs.find(run =>
+  const runs = evaluationRuns(item);
+  return runs.find(run =>
     run.version === item.version &&
     run.configurationRevision === (item.configurationRevision ?? 0) &&
-    run.tester === "IT Admin") ?? item.runs[0];
-}
-
-export function currentProfileEvaluationPassed(item: Entity): boolean {
-  const run = item.runs[0];
-  return !!run?.passed && run.version === item.version &&
-    run.configurationRevision === (item.configurationRevision ?? 0) &&
-    run.tester === "IT Admin" && !!run.report;
+    run.tester === "IT Admin") ?? runs[0];
 }
 
 export function profileStatusTone(status: Status) {
@@ -33,22 +28,30 @@ export function profileStatusTone(status: Status) {
   return "";
 }
 
-function MetricTable({ report }: { report: ProfileEvaluationReport }) {
+export function ProfileVersions({ item }: { item: Entity }) {
+  const count = (n: number) => `${n} Guardrail${n === 1 ? "" : "s"}`;
+  return <span className="nm-pf-versions">
+    <span>Revision v{item.version} · {count(item.refs.length)}</span>
+    {item.deployed != null && item.deployed !== item.version &&
+      <span>Deployed v{item.deployed} · {count(item.deployedRefs.length)}</span>}
+  </span>;
+}
+
+function MetricTable({ report, run }: { report: ProfileEvaluationReport; run: Run }) {
   const metrics = report.metrics;
-  const rows: Array<[string, string]> = [
+  const rows: Array<[string, string]> = run.snapshot ? [] : [
     ["Accuracy", percent(metrics.accuracy)],
     ["Precision", percent(metrics.precision, true)],
     ["Recall", percent(metrics.recall, true)],
     ["F1 score", percent(metrics.f1, true)],
-    ["False positive rate", percent(metrics.falsePositiveRate)],
-    ["P95 latency", milliseconds(metrics.p95LatencyMs)],
   ];
+  rows.push(["False positive rate", percent(metrics.falsePositiveRate)], ["P95 latency", milliseconds(metrics.p95LatencyMs)]);
   return <section className="nm-pf-report-section" aria-labelledby="nm-pf-overall-performance">
     <h3 id="nm-pf-overall-performance">Overall performance</h3>
+    {run.snapshot && <BenchmarkSummary run={run} />}
     <div className="nm-scroll"><table className="nm-pf-metrics"><thead><tr><th>Metric</th><th>Result</th></tr></thead>
       <tbody>{rows.map(([label, value]) => <tr key={label}><td>{label}</td><td><strong>{value}</strong></td></tr>)}</tbody>
     </table></div>
-    <p className="nm-muted nm-pf-report-note">Results come from the provider acceptance run for this Profile revision. Unavailable ratios are shown as —.</p>
   </section>;
 }
 
@@ -64,34 +67,21 @@ function Breakdown({ report }: { report: ProfileEvaluationReport }) {
   </section>;
 }
 
-function Interaction({ report }: { report: ProfileEvaluationReport }) {
-  const entries: Array<[string, number]> = [
-    ["Multiple matches", report.interaction.multipleMatches],
-    ["Conflicting actions", report.interaction.conflictingActions],
-    ["Coverage gaps", report.interaction.coverageGaps],
-    ["False positives", report.interaction.falsePositives],
+function Interaction({ report, run }: { report: ProfileEvaluationReport; run: Run }) {
+  // A suite-level verdict without Guardrail attribution cannot establish zero interactions.
+  const attributed = !run.snapshot || report.guardrailBreakdown.length > 0;
+  const entries: Array<[string, number | undefined]> = [
+    ["Multiple matches", attributed ? report.interaction.multipleMatches : undefined],
+    ["Conflicting actions", attributed ? report.interaction.conflictingActions : undefined],
+    ["Coverage gaps", attributed ? report.interaction.coverageGaps : undefined],
+    ["False positives", run.snapshot ? run.snapshot.overall?.FP : report.interaction.falsePositives],
   ];
   return <section className="nm-pf-report-section" aria-labelledby="nm-pf-guardrail-interaction">
     <h3 id="nm-pf-guardrail-interaction">Guardrail interaction</h3>
     <div className="nm-pf-interaction">{entries.map(([label, value]) => <div key={label} className="nm-pf-stat">
-      <span>{label}</span><strong>{value}</strong>
+      <span>{label}</span><strong>{value ?? "-"}</strong>
     </div>)}</div>
   </section>;
-}
-
-function TestCases({ result, passed, open }: { result: EvaluationCase[]; passed: boolean; open: boolean }) {
-  return <details className="nm-pf-report-section nm-pf-cases" open={open || !passed} aria-label="Profile test cases">
-    <summary><h3>Test cases ({result.length})</h3></summary>
-    {result.length ? <div className="nm-scroll"><table>
-      <thead><tr><th>Test case</th><th>Expected</th><th>Observed</th><th>Guardrail / policy</th><th>Result</th></tr></thead>
-      <tbody>{result.map((item, index) => <tr key={`${item.caseId}:${index}`}>
-        <td>{item.name || item.caseId}<small>{item.phase ? `${item.phase} case` : item.caseId}</small></td>
-        <td>{item.expectedDecision ?? "—"}</td><td>{item.actualDecision ?? "—"}</td>
-        <td>{item.policyId ?? "—"}</td>
-        <td><span className={`nm-badge ${item.passed ? "good" : "bad"}`}>{item.passed ? "Passed" : "Failed"}</span>{item.reason && <small>{item.reason}</small>}</td>
-      </tr>)}</tbody>
-    </table></div> : <p className="nm-muted nm-padding">The provider did not return per-case evidence for this run.</p>}
-  </details>;
 }
 
 /**
@@ -106,34 +96,30 @@ export function ProfileReviewReport({ item, run, onBack, onRequestSignoff, readO
   readOnly?: boolean | undefined;
 }) {
   const report = run.report;
-  const passed = item.status === "TEST PASSED" && run.passed && run.version === item.version &&
-    run.configurationRevision === (item.configurationRevision ?? 0);
-  const result = run.evidence?.results ?? [];
+  const eligible = !readOnly && currentProfileEvaluation(item, run);
+  const mismatches = completeProfileReport(run) ? run.snapshot?.mismatches ?? 0 : 0;
   return <div className="nm-pf-report-page">
-    <div className="nm-pf-topline">
-      {onBack && <Button variant="ghost" onClick={onBack}><ArrowLeft size={16} />Back to Profile Details</Button>}
-      <span className={`nm-badge ${run.passed ? "good" : "bad"}`}>{passed ? "Evaluation passed" : run.passed ? "Stale evaluation" : "Evaluation failed"}</span>
-    </div>
+    {onBack && <Button variant="ghost" onClick={onBack}><ArrowLeft size={16} />Back to Profile Details</Button>}
     <section className="nm-card nm-padding nm-live-panel nm-pf-report" aria-label="Profile Results">
       <div className="nm-pf-report-heading">
         <div><p className="nm-pf-eyebrow">Profile Results</p><h2>{item.name}</h2>
-          <p className="nm-muted">Revision {run.version} · {run.dataset} · {run.cases} case{run.cases === 1 ? "" : "s"} · {new Date(run.end).toLocaleString()}</p>
+          <p className="nm-muted">Revision {run.version} · {datasetLabel(run)} · {run.cases} case{run.cases === 1 ? "" : "s"} · {new Date(run.end).toLocaleString()}</p>
         </div>
-        {readOnly && !passed && !run.passed && <span className="nm-badge bad">Evaluation failed</span>}
       </div>
-      {!passed && <p role={item.status === "TEST PASSED" ? "status" : "alert"} className={`nm-callout ${run.passed ? "" : "nm-pf-failure-callout"}`}>
-        {run.passed ? "This evidence is not for the current Profile revision. Re-run the evaluation before requesting signoff." : "Review failed cases with Tech. Revise the Profile or ask Tech to rerun the evaluation."}
+      {mismatches > 0 ? <p role="note" className="nm-callout nm-pf-failure-callout">
+        {mismatches} of {run.cases} {run.cases === 1 ? "case" : "cases"} did not match the expected outcome.
+      </p> : (!run.passed || (onRequestSignoff && !eligible)) && <p role={item.status === "TEST PASSED" ? "status" : "alert"} className={`nm-callout ${run.passed ? "" : "nm-pf-failure-callout"}`}>
+        {run.passed ? "This evidence is not for the current Profile revision. Re-run the evaluation before requesting signoff." : "Review the evaluation with Tech. Revise the Profile or ask Tech to rerun the evaluation."}
         {!run.passed && run.evidence?.failureReason && <span className="nm-pf-failure-reason">{run.evidence.failureReason}</span>}
       </p>}
       {!report ? <p className="nm-callout">No structured Profile report is available for this run. Legacy deployment tests keep their original evidence only.</p> : <>
-        <MetricTable report={report} />
+        <MetricTable report={report} run={run} />
         <Breakdown report={report} />
-        <Interaction report={report} />
+        <Interaction report={report} run={run} />
       </>}
-      <TestCases result={result} passed={run.passed} open={!run.passed} />
       {onRequestSignoff && <div className="nm-pf-report-footer">
-        {!passed && <span className="nm-muted">Request signoff is disabled until the current revision passes evaluation.</span>}
-        <Button disabled={!passed} title={passed ? undefined : "A passing evaluation is required before requesting signoff"} onClick={onRequestSignoff}>Request signoff</Button>
+        {!eligible && <span className="nm-muted">A complete evaluation of the current revision is required.</span>}
+        <Button disabled={!eligible} onClick={onRequestSignoff}>Request signoff</Button>
       </div>}
     </section>
   </div>;

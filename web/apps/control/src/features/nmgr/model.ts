@@ -23,7 +23,55 @@ export function roleForOwner(owner: string): Role {
   return accounts.includes(owner as Role) ? (owner as Role) : "User";
 }
 export const canAuthor = (role: Role) => role === "User";
+// NeMo checks the draft and frozen Profile again on release. Both internal
+// runs remain in the API for audit, independently of the signed report.
+export function evaluationRuns(item: Entity): Run[] {
+  const runs = item.runs ?? [];
+  if (item.kind !== "Profile") return runs;
+  return runs.filter(run => run.report || run.datasetSource || run.evidence?.source !== "NeMo" ||
+    !["NeMo profile-poll", "NeMo profile-version-poll"].includes(run.dataset));
+}
+
+export function visibleEvaluation(run: Run) {
+  return !!run.report || !!run.snapshot || !incompleteEvidence(run);
+}
+
+// V3 stores a snapshot after the evaluator has completed and its receipts
+// have been checked. A mismatch is reviewable. A failed legacy job is not.
+export function completeCandidateReport(run: Run): boolean {
+  const snapshot = run.snapshot;
+  return snapshot?.evaluator === "Evaluate" && !!snapshot.candidateId && run.cases > 0 && snapshot.errors === 0 &&
+    snapshot.matched + snapshot.mismatches === run.cases &&
+    run.passed === (snapshot.mismatches === 0) && run.evidence?.results?.length === run.cases;
+}
+
+export function completeProfileReport(run: Run): boolean {
+  return !!run.report && (run.snapshot?.evaluator === "Evaluate" ? completeCandidateReport(run) : run.passed);
+}
+
+export function currentProfileEvaluation(item: Entity, run = item.runs[0]): boolean {
+  return item.kind === "Profile" && item.status === "TEST PASSED" &&
+    !!run && run.id === item.runs[0]?.id && run.version === item.version &&
+    run.configurationRevision === (item.configurationRevision ?? 0) &&
+    run.tester === "IT Admin" && completeProfileReport(run);
+}
+
+export function incompleteEvidence(run: Run) {
+  const results = run.evidence?.results;
+  return !run.snapshot && (!results?.length || results.length !== run.cases ||
+    results.some(row => !row.expectedDecision || !row.actualDecision));
+}
+
 export type EvaluationCase = {
+  input?: string;
+  status?: "PASS" | "FAIL" | "ERROR";
+  benchmark_id?: string | null | undefined;
+  dataset_id?: string | null | undefined;
+  dataset_version?: number | null | undefined;
+  scorer_id?: string | null | undefined;
+  scorer_version?: number | null | undefined;
+  httpStatus?: number | null | undefined;
+  classifications?: { expected?: string | null | undefined; predicted?: string | null | undefined }[];
   caseId: string;
   passed: boolean;
   actualDecision?: string | undefined;
@@ -37,7 +85,7 @@ export type EvaluationCase = {
   guardrailResults?: Array<{ guardrailId: string; outcome: string; passed?: boolean | undefined }> | undefined;
 };
 export type ProfileEvaluationMetrics = {
-  accuracy: number;
+  accuracy: number | null;
   precision: number | null;
   recall: number | null;
   f1: number | null;
@@ -64,6 +112,11 @@ export type ProfileEvaluationReport = {
   interaction: ProfileEvaluationInteraction;
 };
 export type Run = {
+  scores?: ReturnType<typeof import("../../../marketplace-server/benchmark-scores").benchmarkScores>;
+  providerScores?: Partial<Record<"NeMo" | "F5", NonNullable<Run["scores"]>["overall"]>>;
+  selectedProvider?: "NeMo" | "F5";
+  selectionFailure?: string;
+  snapshot?: import("../../../marketplace-server/evaluation-snapshot").ReportSnapshot;
   evidence?: {
     source: "NeMo" | "F5" | "Evaluate";
     status: string;
@@ -114,6 +167,10 @@ export type F5GuardrailPackage = {
 export type Entity = {
   imported?: { remoteId: string; available: boolean; publishedVersion?: string; bindable?: boolean; checkedAt: string; f5?: F5CatalogInfo; policyBindings: Array<{ policyId: string; policyVersion: string; enabledRuleIds: string[]; enabledRails: string[] }> };
   sourcePending?: boolean;
+  evaluationProviders?: ("NeMo" | "F5")[];
+  canDeleteDraft?: boolean;
+  canManageTrash?: boolean;
+  cleanup?: { nemo: number; f5: number; unverified: boolean; partial: boolean; busy: boolean };
   sourceInstanceId?: string;
   provider?: "NeMo" | "F5";
   runtime?: NonNullable<OperatingProfile["runtime"]>;
@@ -128,12 +185,14 @@ export type Entity = {
   approver: string;
   mandatory: boolean;
   status: Status;
+  effectiveStatus?: Status;
   version: number;
   deployed: number | null;
   deployedAt?: string;
   updated: string;
   policies: string[];
   refs: string[];
+  upgradeRefs?: string[] | undefined;
   deployedRefs: string[];
   attributes: { bu: string; agent: string; data: string };
   runs: Run[];
@@ -151,6 +210,7 @@ export type Revision = Pick<
   | "description"
   | "policies"
   | "refs"
+  | "upgradeRefs"
   | "unit"
   | "location"
   | "mandatory"
@@ -174,7 +234,7 @@ export function retirementWait(job?: { status: string; inflight?: boolean }) {
   return "";
 }
 export const providerFilterValue = (item: Entity) => item.sourcePending ? "pending" : item.provider ?? "NeMo";
-export const sourceLabel = (item: Entity) => item.sourcePending ? "Pending Tech selection" : item.provider ?? "NeMo";
+export const sourceLabel = (item: Entity) => item.sourcePending ? "Pending Tech selection" : item.evaluationProviders?.join(" / ") ?? item.provider ?? "NeMo";
 export type CatalogType =
   | "nemo-policy"
   | "nemo-guardrail"
@@ -274,15 +334,16 @@ export function allowed(e: Entity, action: Action, role: Role): boolean {
       return (
         role === "User" &&
         // The browser-only V2 demo keeps its original direct Profile sign-off
-        // flow. The live V3 service enforces current passing evidence before it
+        // flow. The live V3 service enforces current complete evidence before it
         // calls this transition (the model is shared with that mock sandbox).
         ((e.kind === "Profile" && e.status === "DRAFT" && e.refs.length > 0) ||
         e.status === "TEST PASSED" &&
-        e.runs[0]?.passed === true &&
         e.runs[0]?.version === e.version &&
         e.runs[0]?.configurationRevision ===
           (e.configurationRevision ?? 0) &&
-        hasTechnicalPass(e))
+        e.runs[0]?.tester === "IT Admin" &&
+        (e.kind === "Guardrail" || (e.runs[0].snapshot?.evaluator === "Evaluate"
+          ? completeProfileReport(e.runs[0]) : hasTechnicalPass(e))))
       );
     case "approve":
     case "reject":
@@ -333,12 +394,16 @@ export function transition(
     reason?: string;
     actorName?: string;
     approver?: string;
+    retireActiveRevision?: boolean;
     config?: UnifiedConfig;
     provider?: "NeMo" | "F5";
+    deferRegexValidation?: boolean;
   } = {},
 ): State {
   const current = state.entities.find((e) => e.id === id);
-  if (!current || !allowed(current, action, role))
+  const retireActive = options.retireActiveRevision && action === "decommission" && role === "User Admin"
+    && current && !current.imported && current.deployed !== null && !isTerminalStatus(current.status);
+  if (!current || (!retireActive && !allowed(current, action, role)))
     throw new Error(
       "This action is not available for the current role or status.",
     );
@@ -360,11 +425,16 @@ export function transition(
       );
     }
     if (e.kind === "Guardrail" && options.config) {
-      const problem = configError(options.config, (options.provider ?? e.provider) === "F5" ? "python" : "javascript");
+      // Workspace validates each candidate in its own engine. A JS syntax
+      // check here could reject a valid F5 pattern before F5 sees it.
+      const problem = configError(options.config, options.deferRegexValidation || (options.provider ?? e.provider) === "F5" ? "python" : "javascript");
       if (problem) throw new Error(problem);
       e.config = options.config;
+    }
+    if (e.kind === "Guardrail" && (options.provider || options.config)) {
       if (options.provider && !["NeMo", "F5"].includes(options.provider)) throw new Error("Select a valid Guardrail provider.");
       e.provider = options.provider ?? e.provider ?? "NeMo";
+      e.sourcePending = false;
     }
     if (e.kind === "Guardrail") e.policies = options.policies!;
     e.configurationRevision = (e.configurationRevision ?? 0) + 1;
@@ -537,6 +607,7 @@ export function editEntity(state: State, item: Entity, role: Role): State {
     approver: item.approver,
     mandatory: item.mandatory,
     refs: item.refs,
+    upgradeRefs: item.upgradeRefs,
     attributes: item.attributes,
     threshold: item.threshold,
     thresholdMetric: item.thresholdMetric,
@@ -572,6 +643,7 @@ function snapshot(e: Entity): Revision {
     thresholdWindow: e.thresholdWindow,
     policies: [...e.policies],
     refs: [...e.refs],
+    ...(e.upgradeRefs?.length ? { upgradeRefs: [...e.upgradeRefs] } : {}),
     ...(e.config ? { config: { ...e.config } } : {}),
     ...(e.kind === "Guardrail" ? { provider: e.provider ?? "NeMo" } : {}),
   };

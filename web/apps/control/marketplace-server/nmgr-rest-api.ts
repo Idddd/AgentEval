@@ -48,7 +48,7 @@ function compare(a: string, b: string) { return a < b ? -1 : a > b ? 1 : 0; }
 function filterEntities(items: Entity[], query: any) {
   const dataLabel = (value: string) => ({ Personal: "Personal data", Financial: "Financial data", "No Sensitive Data": "No sensitive data" }[value] ?? value);
   const facetMatch = (actual: string, expected: string | undefined) => !expected || actual === expected || actual === "ALL";
-  return items.filter(e => (!query.kind || e.kind === query.kind) && (!query.status || e.status === query.status) && (!query.provider || providerFilterValue(e) === query.provider) && (!query.unit || e.unit === query.unit) &&
+  return items.filter(e => (!query.kind || e.kind === query.kind) && (!query.status || (e.effectiveStatus ?? e.status) === query.status) && (!query.provider || (e.evaluationProviders ? e.evaluationProviders.some(p => p === query.provider) : providerFilterValue(e) === query.provider)) && (!query.unit || e.unit === query.unit) &&
       facetMatch(e.attributes.bu, query.bu) && facetMatch(e.location, query.location && canonicalLocation(query.location)) && facetMatch(e.attributes.agent, query.agent) && facetMatch(dataLabel(e.attributes.data), query.data) &&
       (!query.q || `${e.name} ${e.id} ${e.description} ${e.imported?.remoteId ?? ""}`.toLowerCase().includes(query.q.toLowerCase())))
     .sort((a, b) => (compare(String(a[query.sort as "id" | "name" | "updated"]), String(b[query.sort as "id" | "name" | "updated"])) || compare(a.id, b.id)) * (query.order === "asc" ? 1 : -1));
@@ -100,6 +100,10 @@ export async function nmgrRestApi(request: Request, invoke: Legacy): Promise<Res
       const imported = snapshot.state.entities.filter(e => e.provider === provider && e.imported?.available);
       return json({ ...meta, imported: { guardrails: imported.filter(e => e.kind === "Guardrail").length, profiles: imported.filter(e => e.kind === "Profile").length } });
     }
+    if (route.mode === "purge") {
+      const saved: Snapshot = await call("commands", { ...body, type: "purge" });
+      return json({ ...context(saved), ids: body.ids });
+    }
     if (route.mode === "command") {
       const target = route.action === "create" ? undefined : resource(snapshot, id, route.kind);
       const envelope = { requestId: body.requestId, expectedRevision: body.expectedRevision };
@@ -109,6 +113,8 @@ export async function nmgrRestApi(request: Request, invoke: Legacy): Promise<Res
       let command: Record<string, unknown>;
       if (["create", "edit", "revise"].includes(route.action!)) command = { ...envelope, type: route.action, draft: { ...body.draft, id: resourceId, kind: route.kind } };
       else if (["advance", "reconcile"].includes(route.action!)) command = { ...body, type: route.action, id: target!.id };
+      else if (route.action === "restore") command = { ...body, type: "restore", id: target!.id };
+      else if (route.action === "delete") command = { ...body, type: "action", action: snapshot.actor.role === "User Admin" ? "decommission" : "cancel", id: target!.id };
       else if (route.action === "evaluate") command = { ...body, type: "evaluate", id: target!.id };
       else command = { ...body, type: "action", action: route.action, id: target!.id };
       const saved: Snapshot = await call("commands", command);
@@ -123,13 +129,14 @@ export async function nmgrRestApi(request: Request, invoke: Legacy): Promise<Res
     if (route.mode === "observe") { const e = resource(snapshot, id, route.kind); return json(await call(`workspace?resource=${encodeURIComponent(e.id)}`)); }
     if (route.mode === "versions") return json({ ...meta, items: businessVersions(snapshot, resource(snapshot, id, route.kind)) });
     if (route.mode === "detail") return json(details(snapshot, resource(snapshot, id, route.kind)));
-    if (["entities", "candidates", "approvals", "deployments", "profile-evaluations"].includes(route.mode)) {
+    if (["trash", "entities", "candidates", "approvals", "deployments", "profile-evaluations"].includes(route.mode)) {
       let entities = snapshot.state.entities.filter(e => !route.kind || e.kind === route.kind);
-      if (!query.status) entities = entities.filter(e => !isTerminalStatus(e.status));
+      if (route.mode === "trash") entities = entities.filter(e => !e.imported && isTerminalStatus(e.status));
+      else if (!query.status) entities = entities.filter(e => !isTerminalStatus(e.status));
       if (route.mode === "candidates") entities = entities.filter(e => ["TEST READY", "TEST PASSED", "TEST FAILED"].includes(e.status));
       if (route.mode === "profile-evaluations") {
         if (!["User Admin", "IT Admin"].includes(snapshot.actor.role)) fail(403, "Only Tech or an Approver can open Profile Evaluation.");
-        entities = entities.filter(e => !e.imported);
+        entities = entities.filter(e => !e.imported && !isTerminalStatus(e.status));
       }
       if (route.mode === "approvals") entities = entities.filter(e => e.status === "SIGNOFF REQUESTED");
       if (route.mode === "deployments") entities = entities.filter(e => e.status === "SIGNED OFF" || e.deployed !== null);

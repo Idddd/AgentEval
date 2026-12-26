@@ -3,12 +3,27 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { NmgrMode } from "./live";
 import type { Entity, Role } from "./model";
+import { catalogStatus } from "./status-label";
 import type { NmgrBinding } from "../../../marketplace-server/nmgr";
+import type { WorkflowAction } from "../../../marketplace-server/nmgr-workflow";
 
-const liveEntity = (id: string, kind: Entity["kind"], patch: Partial<Entity> = {}): Entity => ({
-  id, kind, name: id, provider: "NeMo", description: "Real business intent", unit: "ISS", location: "ALL", custodian: "Author", approver: "Approver", mandatory: false,
-  status: "DEPLOYED", version: 1, deployed: 1, updated: "2026-10-23T00:00:00Z", policies: [], refs: [], deployedRefs: [], attributes: { bu: "", agent: "", data: "" }, runs: [], mode: "Normal", threshold: 5, ...patch,
-});
+type LiveFixture = Entity & { availableActions: WorkflowAction[]; evaluationCurrent?: boolean };
+function liveEntity(id: string, kind: Entity["kind"], patch: Partial<LiveFixture> = {}): LiveFixture {
+  const item: LiveFixture = {
+    id, kind, name: id, provider: "NeMo", description: "Real business intent", unit: "ISS", location: "ALL", custodian: "Author", approver: "Approver", mandatory: false,
+    status: "DEPLOYED", version: 1, deployed: 1, updated: "2026-10-23T00:00:00Z", policies: [], refs: [], deployedRefs: [], attributes: { bu: "", agent: "", data: "" }, runs: [], mode: "Normal", threshold: 5,
+    availableActions: [], ...patch,
+  };
+  return { ...item, effectiveStatus: catalogStatus(item) };
+}
+function evaluationSetup(url: string) {
+  const params = new URL(url, location.origin).searchParams;
+  return Response.json(params.has("target")
+    ? { setup: { target: "privacy", revision: "v3:1", demo: false, datasets: [
+      { id: "default", name: "General", version: 1 }, { id: "secrets", name: "Customer secrets", version: 3 },
+    ] } }
+    : { configurations: [{ id: "privacy", name: "Privacy" }], history: [] });
+}
 function choose(label: string, option: string) {
   fireEvent.keyDown(screen.getByRole("combobox", { name: label }), { key: "Enter" });
   fireEvent.click(screen.getByRole("option", { name: option }));
@@ -17,6 +32,7 @@ function serveWorkspace(entities: Entity[], role: Role = "User", bindings: Recor
   const snapshot = { revision: 1, actor: { id: "u", name: "Configured Author", role, unit: "ISS" }, state: { entities, audit: [] }, jobs: {}, bindings };
   const fetcher = vi.fn(async (url: string, _init?: RequestInit) => {
     if (url === "/api/marketplace-config?workspace=v3") return Response.json({ mode: "live" });
+    if (url.includes("/guardrail-evaluation?")) return evaluationSetup(url);
     if (url.startsWith("/api/nmgr/v1/dashboard/summary")) {
       const published = entities.filter(e => e.deployed !== null);
       return Response.json({ counts: { profiles: published.filter(e => e.kind === "Profile").length, guardrails: published.filter(e => e.kind === "Guardrail").length },
@@ -77,10 +93,10 @@ it("saves a new Profile as a Draft and sends it to Tech from Profile Details", a
       const command = JSON.parse(init!.body as string);
       commands.push(command);
       if (command.type === "create") {
-        const profile = liveEntity(command.draft.id, "Profile", { ...command.draft, status: "DRAFT", deployed: null, deployedRefs: [], runs: [], version: 1, configurationRevision: 0, updated: new Date().toISOString() });
+        const profile = liveEntity(command.draft.id, "Profile", { ...command.draft, status: "DRAFT", availableActions: ["request-evaluation"], deployed: null, deployedRefs: [], runs: [], version: 1, configurationRevision: 0, updated: new Date().toISOString() });
         snapshot = { ...snapshot, revision: snapshot.revision + 1, state: { ...snapshot.state, entities: [profile, ...snapshot.state.entities] } };
       } else if (command.type === "action" && command.action === "request-evaluation") {
-        snapshot = { ...snapshot, revision: snapshot.revision + 1, state: { ...snapshot.state, entities: snapshot.state.entities.map((item: Entity) => item.id === command.id ? { ...item, status: "TEST READY" } : item) } };
+        snapshot = { ...snapshot, revision: snapshot.revision + 1, state: { ...snapshot.state, entities: snapshot.state.entities.map((item: Entity) => item.id === command.id ? { ...item, status: "TEST READY", effectiveStatus: "TEST READY", availableActions: [] } : item) } };
       }
       return Response.json(snapshot);
     }
@@ -106,8 +122,8 @@ it("saves a new Profile as a Draft and sends it to Tech from Profile Details", a
   expect(screen.getByText(/Profile sent to Tech for evaluation/)).toBeTruthy();
 });
 
-it("opens independent evaluation for a deployed guardrail from the V3 Evaluation list", async () => {
-  window.history.replaceState(null, "", "/v3/guardrails#Guardrail/tests/");
+it("keeps deployed Guardrails read-only for evaluation even with a connected service", async () => {
+  window.history.replaceState(null, "", "/v3/guardrails#Guardrail/repository/ne-mo-live");
   const record = liveEntity("ne-mo-live", "Guardrail");
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     if (url === "/api/marketplace-config?workspace=v3") return Response.json({ mode: "live", independentEvaluation: true });
@@ -115,9 +131,9 @@ it("opens independent evaluation for a deployed guardrail from the V3 Evaluation
     return Response.json({ revision: 1, actor: { id: "tech", name: "Tech", role: "IT Admin", unit: "ISS" }, state: { entities: [record], audit: [] }, jobs: {}, bindings: {} });
   }));
   render(<NmgrMode />);
-  fireEvent.click(await screen.findByRole("button", { name: "ne-mo-live" }));
-  const evaluation = await screen.findByRole("region", { name: "Independent evaluation" });
-  expect(await within(evaluation).findByRole("button", { name: "Run evaluation" })).toBeTruthy();
+  expect(await screen.findByRole("heading", { name: "ne-mo-live" })).toBeTruthy();
+  expect(screen.queryByRole("region", { name: "Independent evaluation" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Evaluate/ })).toBeNull();
 });
 
 it("keeps the current Profile detail when using Skip to content", async () => {
@@ -149,13 +165,36 @@ it("automatically imports and displays externally managed resources without edit
   expect(screen.queryByRole("button", { name: "Edit requirements" })).toBeNull();
   expect(screen.queryByText(/NeMo draft sync:/)).toBeNull();
 });
+it("retries a rejected catalog merge once per provider when another tab refreshed first", async () => {
+  const fetcher = serveWorkspace([liveEntity("current-policy", "Guardrail")]);
+  const original = fetcher.getMockImplementation()!;
+  const attempts = { nemo: 0, f5: 0 };
+  fetcher.mockImplementation(async (url, init) => {
+    const provider = url === "/api/nmgr/v1/integrations/f5/imports" ? "f5"
+      : new Headers(init?.headers).has("X-Marketplace-Import") ? "nemo" : null;
+    if (provider && ++attempts[provider] === 1) {
+      return Response.json({ error: { code: provider + "_import_conflict" } }, { status: 409 });
+    }
+    const data = await (await original(url, init)).json();
+    return Response.json({ ...data, sources: ["NeMo", "F5"] });
+  });
+  render(<NmgrMode />);
+  expect(await screen.findByRole("button", { name: "current-policy" })).toBeTruthy();
+  await waitFor(() => expect(attempts).toEqual({ nemo: 2, f5: 2 }));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
 it("keeps existing records visible with an import error when discovery fails", async () => {
   const fetcher = serveWorkspace([liveEntity("saved-policy", "Guardrail")]);
   const original = fetcher.getMockImplementation()!;
   fetcher.mockImplementation(async (url, init?: RequestInit) => new Headers(init?.headers).get("X-Marketplace-Import") === "true" ? Response.json({ error: { message: "NeMo catalog denied", code: "nemo_http_403" } }, { status: 503 }) : original(url));
   render(<NmgrMode />);
   expect(await screen.findByRole("button", { name: "saved-policy" })).toBeTruthy();
-  expect(screen.getByRole("alert").textContent).toContain("NeMo import failed");
+  const alert = screen.getByRole("alert");
+  expect(alert.textContent).toContain("NeMo import failed");
+  const details = within(alert).getByText("Technical details").closest("details")!;
+  expect(details.open).toBe(false);
+  expect(details.textContent).toContain("NeMo catalog denied");
+  expect(fetcher.mock.calls.filter(([, options]) => new Headers(options?.headers).has("X-Marketplace-Import"))).toHaveLength(1);
 });
 it("imports F5 in the background, leaves NeMo usable while pending, and shows a separate failure", async () => {
   const fetcher = serveWorkspace([liveEntity("nemo-visible", "Guardrail")]);
@@ -176,16 +215,71 @@ it("imports F5 in the background, leaves NeMo usable while pending, and shows a 
   await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("F5 import failed"));
   expect(screen.getByRole("heading", { name: "nemo-visible" })).toBeTruthy();
 });
+it.each([
+  { phase: "draft without a candidate", deployed: 1, candidate: undefined, expected: ["Deployed project · v1 · first"] },
+  { phase: "first evaluation", deployed: null, candidate: "second", expected: ["Evaluation project · v2 · second"] },
+  { phase: "revision evaluation", deployed: 1, candidate: "second", expected: ["Deployed project · v1 · first", "Evaluation project · v2 · second"] },
+  { phase: "same ID", deployed: 1, candidate: "first", expected: ["Deployed project · v1 · first"] },
+  { phase: "promotion", deployed: 2, candidate: "second", expected: ["Deployed project · v2 · second"] },
+])("shows distinct F5 Profile projects in Backend details during $phase", async ({ deployed, candidate, expected }) => {
+  const profile = liveEntity("managed-profile", "Profile", { provider: "F5", version: 2, deployed,
+    status: deployed === 2 ? "DEPLOYED" : candidate ? "TEST PASSED" : "DRAFT" });
+  const bindings: Record<string, NmgrBinding> = {};
+  if (deployed) bindings["managed-profile@1"] = { released: true, f5: {
+    sourceId: "f5", projectPurpose: "DEPLOYMENT", projectId: "first", evaluationProjectId: "first",
+  } };
+  if (candidate) bindings["managed-profile@2"] = { released: deployed === 2, f5: {
+    sourceId: "f5", projectPurpose: deployed === 2 ? "DEPLOYMENT" : "EVALUATION", projectId: candidate, evaluationProjectId: candidate,
+  } };
+  window.history.replaceState(null, "", "/v3/guardrails?role=tech#Profile/repository/managed-profile");
+  serveWorkspace([profile], "IT Admin", bindings);
+  render(<NmgrMode />);
+  const details = (await screen.findByText("Backend details")).closest("details")!;
+  expect(within(details).getAllByText(/^(Deployed|Evaluation) project/).map(p => p.textContent)).toEqual(expected);
+  expect(details.textContent).not.toMatch(/Published version|F5 resource:|Awaiting release/);
+});
+
+it("filters F5 Profiles by effective status and keeps native status in backend details", async () => {
+  const profile = (id: string, enabled: boolean, deploymentStatus = "draft") => liveEntity(id, "Profile", {
+    provider: "F5", status: "DRAFT", deployed: null, location: "—",
+    imported: { available: true, remoteId: id, checkedAt: "2026-11-09T00:00:00Z", policyBindings: [],
+      f5: { versions: [], deploymentStatus, scannerBindings: [{ id: "gr", enabled }], packageBindings: [{ id: "pkg", enabled: true }] } },
+  });
+  window.history.replaceState(null, "", "/v3/guardrails#Profile/repository/");
+  serveWorkspace([profile("enabled-gr", true), profile("disabled-gr", false), profile("released-profile", false, "live")]);
+  render(<NmgrMode />);
+  const row = within((await screen.findByRole("button", { name: "enabled-gr" })).closest("tr")!);
+  expect(row.getByText("Draft")).toBeTruthy();
+  expect(row.getByText("ALL")).toBeTruthy();
+  expect(screen.getAllByText("Draft")).toHaveLength(2);
+  fireEvent.keyDown(screen.getByRole("combobox", { name: "Status" }), { key: "Enter" });
+  expect(screen.queryByRole("option", { name: "Configured" })).toBeNull();
+  fireEvent.click(screen.getByRole("option", { name: "Deployed" }));
+  choose("Location", "sg");
+  expect(screen.queryByRole("button", { name: "disabled-gr" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "enabled-gr" })).toBeNull();
+  expect(screen.getByRole("button", { name: "released-profile" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "View released-profile" }));
+  expect((await screen.findByText("F5 deployment status · live")).closest("details")?.open).toBe(false);
+  for (const field of ["Location", "BU/SU", "Agent type", "Data type"]) {
+    expect(screen.getByText(field, { selector: "dt" }).nextElementSibling?.textContent).toBe("ALL");
+  }
+});
 it("shows real F5 versions and exact disabled Project bindings with read-only drilldown", async () => {
   const meta = { available: true, checkedAt: "2026-11-09T00:00:00Z", policyBindings: [] };
   const scanner = liveEntity("external-scanner", "Guardrail", { provider: "F5", sourceInstanceId: "f5", imported: { ...meta, remoteId: "remote-scanner", f5: { currentVersionId: "v2-id", versions: [{ id: "v1-id", name: "Version One", published: true }, { id: "v2-id", name: "Version Two", published: false }], scannerBindings: [], packageBindings: [] } } });
   const project = liveEntity("external-project", "Profile", { provider: "F5", sourceInstanceId: "f5", deployed: null, refs: [scanner.id], imported: { ...meta, remoteId: "remote-project", f5: { versions: [], deploymentStatus: "draft", scannerBindings: [{ id: "remote-scanner", version: "v1-id", direction: "response", enabled: false, blocking: false, mode: "monitor" }], packageBindings: [] } } });
   window.history.replaceState(null, "", "/v3/guardrails#Profile/repository/external-project");
-  serveWorkspace([scanner, project]); render(<NmgrMode />);
+  serveWorkspace([scanner, project], "User", {
+    "external-project@1": { f5: { sourceId: "f5", projectId: "remote-project", projectPurpose: "EXTERNAL" } },
+  }); render(<NmgrMode />);
   const table = await screen.findByRole("table", { name: "Guardrails in this Profile", hidden: true });
   expect(within(table).getByText("Version One").getAttribute("title")).toBe("v1-id"); expect(within(table).getAllByText("No")).toHaveLength(2);
   expect(screen.queryByText("NeMo Policy bindings (draft)")).toBeNull();
   expect(screen.getByText(/Imported from F5/)).toBeTruthy();
+  const details = screen.getByText("Backend details").closest("details")!;
+  expect(within(details).getByText("F5 resource: remote-project")).toBeTruthy();
+  expect(details.textContent).not.toMatch(/Deployed project|Evaluation project|Published version/);
   fireEvent.click(within(table).getByRole("button", { name: "external-scanner" }));
   expect(await screen.findByRole("table", { name: "Guardrail versions" })).toBeTruthy();
   expect(screen.getByText("Version Two")).toBeTruthy();
@@ -204,10 +298,14 @@ it("lists individual default Guardrails and hides legacy package rows", async ()
   const profile = liveEntity("f5-profile", "Profile", { provider: "F5", sourceInstanceId: "f5", status: "DRAFT", deployed: null,
     imported: { ...meta, remoteId: "remote-project", f5: { versions: [], scannerBindings: [], packageBindings: [{ id: "remote-package", enabled: true }] } } });
   window.history.replaceState(null, "", "/v3/guardrails#Guardrail/repository/");
-  const member = liveEntity("default-rule", "Guardrail", { provider: "F5", imported: { ...meta, remoteId: "member-1", f5: { packageId: "remote-package", versions: [], scannerBindings: [], packageBindings: [] } } });
+  const member = liveEntity("default-rule", "Guardrail", { provider: "F5", imported: { ...meta, remoteId: "member-1", f5: { packageId: "remote-package", currentVersionId: "member-v1", versions: [{ id: "member-v1", name: "v1", published: true }], scannerBindings: [], packageBindings: [] } } });
   serveWorkspace([policy, scanner, pkg, member, profile]); const { container } = render(<NmgrMode />);
   expect(await screen.findByRole("button", { name: "nemo-policy" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "f5-custom" })).toBeTruthy();
+  for (const name of ["f5-custom", "default-rule"]) {
+    const row = within(screen.getByRole("button", { name }).closest("tr")!);
+    expect(row.getByText("Deployed")).toBeTruthy();
+    expect(row.getByText("ALL")).toBeTruthy();
+  }
   expect(screen.queryByRole("button", { name: "f5-package" })).toBeNull();
   expect(screen.getAllByText("F5", { selector: ".nm-record-meta" })).toHaveLength(2);
   expect(screen.getByText("NeMo", { selector: ".nm-record-meta" })).toBeTruthy();
@@ -227,7 +325,7 @@ it("filters providers separately from unassigned drafts and keeps the selection 
   choose("Provider", "NeMo");
   expect(screen.queryByText("unassigned", { selector: "button" })).toBeNull();
   expect(screen.getByRole("button", { name: "nemo-one" })).toBeTruthy();
-  choose("Provider", "Awaiting provider");
+  choose("Provider", "Awaiting Tech configuration");
   expect(screen.getByRole("button", { name: "unassigned" })).toBeTruthy();
   choose("Provider", "F5");
   choose("Status", "Evaluation ready");
@@ -258,13 +356,41 @@ it("offers the configured locations, matches legacy casing, and keeps missing im
   fireEvent.keyDown(screen.getByRole("combobox", { name: "Status" }), { key: "Enter" });
   expect(screen.queryByRole("option", { name: "Missing from source" })).toBeNull();
   fireEvent.click(screen.getByRole("option", { name: "All" }));
-  fireEvent.click(screen.getByRole("button", { name: /Archived/ }));
-  expect(screen.getByRole("button", { name: "missing-control" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Archived/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Trash" }));
+  expect(screen.getByText("Trash is empty.")).toBeTruthy();
+  expect(screen.queryByText("missing-control")).toBeNull();
+  fireEvent.keyDown(screen.getByRole("combobox", { name: "Status" }), { key: "Enter" });
+  expect(screen.queryByRole("option", { name: "Missing from source" })).toBeNull();
+  fireEvent.click(screen.getByRole("option", { name: "All" }));
+  fireEvent.click(screen.getByRole("button", { name: "Back to guardrails" }));
+  expect(screen.getByRole("button", { name: "global-control" })).toBeTruthy();
+});
+
+it.each(["Guardrail", "Profile"] as const)("keeps missing %s information inside collapsed Backend details on old links", async kind => {
+  window.history.replaceState(null, "", `/v3/guardrails#${kind}/repository/missing-import/archived`);
+  serveWorkspace([liveEntity("missing-import", kind, {
+    provider: kind === "Profile" ? "NeMo" : "F5", status: "DRAFT", deployed: null,
+    imported: { remoteId: "missing", available: false, checkedAt: "2026-12-18", policyBindings: [] },
+  })]);
+  render(<NmgrMode />);
+  const summary = await screen.findByText("Backend details");
+  const details = summary.closest("details")!;
+  expect(details.open).toBe(false);
+  expect(screen.getByText("Missing from source").closest("details")).toBe(details);
+  expect(screen.queryByRole("button", { name: /Archived|Restore as draft|Delete permanently|Create managed draft/ })).toBeNull();
+  fireEvent.click(summary);
+  expect(details.open).toBe(true);
+  expect(within(details).getByText(/last complete .* import/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Back to list" }));
+  expect(window.location.hash).toBe(`#${kind}/repository/`);
+  expect(screen.queryByText("missing-import")).toBeNull();
+  expect(screen.getByRole("button", { name: "Trash" })).toBeTruthy();
 });
 
 it("shows pending approvals by default and explains blocking Profile references in detail", async () => {
   window.history.replaceState(null, "", "/v3/guardrails#Guardrail/signoff/");
-  serveWorkspace([liveEntity("approval", "Guardrail", { status: "SIGNOFF REQUESTED", deployed: null }), liveEntity("protected-one", "Guardrail"), liveEntity("live-profile", "Profile", { deployedRefs: ["protected-one"] })], "User Admin");
+  serveWorkspace([liveEntity("approval", "Guardrail", { status: "SIGNOFF REQUESTED", availableActions: ["approve", "reject"], evaluationCurrent: true, deployed: null }), liveEntity("protected-one", "Guardrail"), liveEntity("live-profile", "Profile", { deployedRefs: ["protected-one"] })], "User Admin");
   render(<NmgrMode />);
   fireEvent.click(await screen.findByRole("button", { name: "Guardrails" }));
   expect(screen.queryByRole("button", { name: "Review" })).toBeNull();
@@ -295,22 +421,22 @@ it.each(["Guardrail", "Profile"] as const)("archives a failed %s draft and shows
     if (!data.state) return Response.json(data);
     if (url === "/api/nmgr/commands") {
       command = JSON.parse(String(init?.body));
-      entry.status = "CANCELED";
+      entry.status = entry.effectiveStatus = "CANCELED";
     }
     return Response.json({ ...data, state: { entities: [entry], audit: [] }, revision: command ? 2 : 1,
       jobs: { "failed-draft": { purpose: "draft-sync", phase: "sync-policy-save", status: "failed", actor: "u" } } });
   });
   render(<NmgrMode />);
   fireEvent.click(await screen.findByRole("button", { name: "failed-draft" }));
-  fireEvent.click(screen.getByRole("button", { name: "Cancel " + kind }));
+  fireEvent.click(screen.getByRole("button", { name: "Delete " + kind }));
   fireEvent.change(screen.getByLabelText("Reason (optional)"), { target: { value: "Duplicate" } });
-  fireEvent.click(screen.getByRole("button", { name: "Confirm cancel" }));
-  await screen.findByText("failed-draft canceled. View it in Archived.");
+  fireEvent.click(screen.getByRole("button", { name: "Confirm delete" }));
+  await screen.findByText("failed-draft moved to Trash.");
   expect(command).toMatchObject({ action: "cancel", id: "failed-draft", reason: "Duplicate", expectedRevision: 1 });
   expect(screen.queryByRole("button", { name: "failed-draft" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: /Archived/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Trash" }));
   fireEvent.click(screen.getByRole("button", { name: "failed-draft" }));
-  expect(screen.getByText(/Archived · This record is read-only/)).toBeTruthy();
+  expect(screen.getByText(/In Trash · Remote resources are unchanged/)).toBeTruthy();
   expect(screen.queryByRole("button", { name: /Cancel|Reconcile|Request Evaluation/ })).toBeNull();
 });
 
@@ -328,11 +454,11 @@ it("does not silently retry a stale archive confirmation or show a false success
   });
   render(<NmgrMode />);
   fireEvent.click(await screen.findByRole("button", { name: "reviewed-draft" }));
-  fireEvent.click(screen.getByRole("button", { name: "Cancel Guardrail" }));
-  fireEvent.click(screen.getByRole("button", { name: "Confirm cancel" }));
+  fireEvent.click(screen.getByRole("button", { name: "Delete Guardrail" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm delete" }));
   expect(await within(screen.getByRole("alertdialog")).findByRole("alert")).toBeTruthy();
   expect(attempts).toBe(1);
-  expect(screen.queryByText(/View it in Archived/)).toBeNull();
+  expect(screen.queryByText(/moved to Trash/)).toBeNull();
 });
 
 it("offers Cancel to the Control Unit User with a confirmation step", async () => {
@@ -350,9 +476,9 @@ it("offers Cancel to the Control Unit User with a confirmation step", async () =
     return original(url, init);
   });
   render(<NmgrMode />);
-  fireEvent.click(await screen.findByRole("button", { name: "Cancel Guardrail" }));
-  const dialog = screen.getByRole("alertdialog", { name: "Confirm cancel" });
-  fireEvent.click(within(dialog).getByRole("button", { name: "Confirm cancel" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Delete Guardrail" }));
+  const dialog = screen.getByRole("alertdialog", { name: "Confirm delete" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Confirm delete" }));
   await waitFor(() => expect(sent).toMatchObject({ type: "action", id: "cancel-me", action: "cancel" }));
 });
 it("offers Decommission to the Control Unit Approver after sign-off with a confirmation step", async () => {
@@ -530,12 +656,124 @@ it("filters and paginates real records instead of dropping all records into one 
   expect(document.querySelectorAll(".nm-record-table tbody tr")).toHaveLength(1);
   expect(screen.queryByRole("button", { name: "control-6" })).toBeNull();
 });
+it("uses one effective status for the Tech list, detail and workflow", async () => {
+  serveWorkspace([liveEntity("pending-check", "Guardrail", { status: "TEST PASSED", effectiveStatus: "TEST READY", deployed: null, evaluationCurrent: false, availableActions: ["evaluate"],
+    config: { scannerType: "keyword", direction: "request", content: "secret", versionName: "v1", versionDescription: "" } })], "IT Admin");
+  render(<NmgrMode />);
+  const view = await screen.findByRole("button", { name: "View pending-check" });
+  expect(screen.getByText("Evaluation ready")).toBeTruthy();
+  expect(screen.queryByText("Validation required")).toBeNull();
+  fireEvent.click(view);
+  expect(screen.getByRole("list", { name: "Workflow: Evaluation ready" })).toBeTruthy();
+  expect(screen.queryByText("Validation required")).toBeNull();
+});
+
+it.each([
+  ["DRAFT", "Waiting for Tech to configure this Guardrail."],
+  ["TEST READY", "Waiting for Tech to evaluate this revision."],
+  ["TEST PASSED", "Waiting for Tech to evaluate this revision."],
+] as const)("shows User the Tech handoff for %s without premature evaluation or sign-off controls", async (status, message) => {
+  window.history.replaceState(null, "", "/v3/guardrails?role=user#Guardrail/repository/request");
+  serveWorkspace([liveEntity("request", "Guardrail", { status, sourcePending: status === "DRAFT", deployed: null,
+    ...(status === "TEST PASSED" ? { effectiveStatus: "TEST READY", evaluationCurrent: false } : {}) })]);
+  render(<NmgrMode />);
+  expect((await screen.findByText(message)).getAttribute("role")).toBe("status");
+  expect(screen.queryByRole("region", { name: "Evaluation" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /evaluate|request sign-off|view results/i })).toBeNull();
+  expect(screen.getByRole("button", { name: "Edit requirements" })).toBeTruthy();
+});
+
+it.each(["NeMo", "F5"] as const)("opens the current %s draft from Go Evaluate without submitting it", async provider => {
+  window.history.replaceState(null, "", "/v3/guardrails?role=tech#Guardrail/repository/ready");
+  const fetcher = serveWorkspace([liveEntity("ready", "Guardrail", {
+    status: "TEST READY", provider, deployed: null, availableActions: ["evaluate"],
+    config: { scannerType: "keyword", direction: "request", content: "secret", versionName: "v1", versionDescription: "" },
+  })], "IT Admin");
+  render(<NmgrMode />);
+  fireEvent.click(await screen.findByRole("button", { name: "Go Evaluate" }));
+  const drawer = await screen.findByRole("dialog", { name: "Evaluate Guardrail" });
+  expect(drawer.textContent).toContain("ready · " + provider + " · v1");
+  expect(await within(drawer).findByRole("option", { name: "Customer secrets · v3" })).toBeTruthy();
+  expect(within(drawer).getByRole("button", { name: "Evaluate" }).hasAttribute("disabled")).toBe(false);
+  expect(fetcher.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+});
+
+it("does not infer evaluation access from the Tech role and ready status", async () => {
+  window.history.replaceState(null, "", "/v3/guardrails#Guardrail/repository/unavailable");
+  const fetcher = serveWorkspace([liveEntity("unavailable", "Guardrail", {
+    status: "TEST READY", availableActions: [], deployed: null,
+    config: { scannerType: "keyword", direction: "request", content: "secret", versionName: "v1", versionDescription: "" },
+  })], "IT Admin");
+  render(<NmgrMode />);
+  expect(await screen.findByRole("heading", { name: "unavailable" })).toBeTruthy();
+  expect(screen.getByRole("list", { name: "Workflow: Evaluation ready" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /evaluate|configure/i })).toBeNull();
+  expect(fetcher.mock.calls.some(([url]) => url.includes("guardrail-evaluation") || url === "/api/nmgr/commands")).toBe(false);
+});
+
+it("offers results and sign-off to User after evaluation of the current configuration", async () => {
+  window.history.replaceState(null, "", "/v3/guardrails?role=user#Guardrail/repository/review");
+  const fetcher = serveWorkspace([{ ...liveEntity("review", "Guardrail", { status: "TEST PASSED", deployed: null, evaluationCurrent: true, availableActions: ["request"], runs: [
+    { id: "assessment", passed: true, version: 1, configurationRevision: 0, cases: 1, base: null, dataset: "suite",
+      start: "2026-10-23T00:00:00Z", end: "2026-10-23T00:00:01Z", tester: "IT Admin",
+      evidence: { source: "NeMo", status: "passed", results: [
+        { caseId: "one", passed: true, expectedDecision: "block", actualDecision: "block" },
+      ], failureReason: null } },
+  ] }), canReviewProviders: true, providerCandidates: [{ provider: "NeMo", runId: "assessment" }] } as Entity], "User", { "review@1": { validatedRunId: "assessment", policyId: "remote", revision: 1 } });
+  render(<NmgrMode />);
+  fireEvent.click(await screen.findByRole("button", { name: "Review results" }));
+  expect(screen.queryByText(/Waiting for Tech/)).toBeNull();
+  const dialog = within(await screen.findByRole("dialog", { name: "Guardrail results" }));
+  expect(dialog.getByRole("button", { name: "Request Signoff" }).hasAttribute("disabled")).toBe(true);
+  expect(dialog.getByRole("radio", { name: "F5" }).hasAttribute("disabled")).toBe(true);
+  expect(dialog.getByRole("table", { name: "Provider comparison" }).textContent).not.toContain("%");
+  fireEvent.click(dialog.getByRole("radio", { name: "No suitable provider" }));
+  expect(dialog.getByRole("button", { name: "Return to Tech" }).hasAttribute("disabled")).toBe(true);
+  fireEvent.click(dialog.getByRole("radio", { name: "NeMo" }));
+  fireEvent.click(dialog.getByRole("button", { name: "Request Signoff" }));
+  fireEvent.click(dialog.getByRole("button", { name: "Confirm" }));
+  await waitFor(() => expect(fetcher.mock.calls.some(([url, init]) => url === "/api/nmgr/commands" &&
+    JSON.parse(String(init?.body)).reviewRunId === "assessment")).toBe(true));
+});
+
+it("lets Tech validate a legacy signed draft without offering a premature release", async () => {
+  const fetcher = serveWorkspace([liveEntity("legacy-control", "Guardrail", { status: "SIGNED OFF", deployed: null, evaluationCurrent: false, availableActions: ["evaluate"],
+    config: { scannerType: "keyword", direction: "both", content: "secret", versionName: "v1", versionDescription: "" } })], "IT Admin");
+  render(<NmgrMode />);
+  fireEvent.click(await screen.findByRole("button", { name: "View legacy-control" }));
+  expect(screen.getByRole("button", { name: "Deploy" }).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByText(/Evaluate again, then request a new sign-off/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Re-evaluate" }));
+  const drawer = within(await screen.findByRole("dialog", { name: "Re-evaluate Guardrail" }));
+  expect(await drawer.findByRole("option", { name: "Customer secrets · v3" })).toBeTruthy();
+  expect(drawer.queryByText(/Should block|Should allow|Examples/)).toBeNull();
+  fireEvent.change(drawer.getByLabelText("Dataset"), { target: { value: "secrets@3" } });
+  expect(fetcher.mock.calls.some(([url]) => url === "/api/nmgr/commands")).toBe(false);
+  fireEvent.click(drawer.getByRole("button", { name: "Re-evaluate" }));
+  await waitFor(() => expect(fetcher.mock.calls.filter(([url]) => url === "/api/nmgr/commands")).toHaveLength(1));
+  const payload = JSON.parse(String(fetcher.mock.calls.find(([url]) => url === "/api/nmgr/commands")![1]?.body));
+  expect(payload).toMatchObject({
+    type: "evaluate", id: "legacy-control", expectedRevision: 1, dataset: "Customer secrets",
+    evaluation: { target: "privacy", revision: "v3:1", dataset_id: "secrets", dataset_version: 3 },
+  });
+  expect(payload).not.toHaveProperty("cases");
+});
+
 it("uses the deployment queue and keeps the real release action in the detail", async () => {
-  serveWorkspace([liveEntity("approved-control", "Guardrail", { status: "SIGNED OFF", deployed: null })], "IT Admin");
+  const fetcher = serveWorkspace([liveEntity("approved-control", "Guardrail", { status: "SIGNED OFF", deployed: null, evaluationCurrent: true, availableActions: ["deploy"], runs: [
+    { id: "acceptance", passed: true, version: 1, configurationRevision: 0, cases: 1, base: null, dataset: "suite",
+      start: "2026-10-23T00:00:00Z", end: "2026-10-23T00:00:01Z", tester: "IT Admin",
+      evidence: { source: "NeMo", status: "passed", results: [{ caseId: "one", passed: true }], failureReason: null } },
+  ] })], "IT Admin", { "approved-control@1": { validatedRunId: "acceptance", policyId: "remote", revision: 1 } });
   render(<NmgrMode />);
   fireEvent.click(await screen.findByRole("button", { name: "View approved-control" }));
-  expect(screen.getByRole("button", { name: "Release to NeMo" })).toBeTruthy();
   expect(screen.getByRole("list", { name: /Workflow:/ })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Deploy" }));
+  await waitFor(() => expect(fetcher.mock.calls.some(([, init]) => {
+    if (!init?.body) return false;
+    const command = JSON.parse(String(init.body));
+    return command.type === "action" && command.action === "deploy" && command.id === "approved-control" && command.expectedRevision === 1;
+  })).toBe(true));
 });
 it("enters the local workspace without asking for credentials or sending stored tokens", async () => {
   sessionStorage.setItem("marketplace-v2-token", "obsolete-token");
@@ -550,7 +788,8 @@ it("enters the local workspace without asking for credentials or sending stored 
   expect(screen.queryByLabelText("NeMo access token")).toBeNull();
   expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
   expect(sessionStorage.getItem("marketplace-v2-token")).toBeNull();
-  expect(screen.getByText(/Local test identity/)).toBeTruthy();
+  expect(screen.queryByText(/Local test identity/)).toBeNull();
+  expect(screen.getByLabelText("Workbench")).toMatchObject({ disabled: true, value: "User" });
 });
 it("shows backend configuration errors without offering a credential form", async () => {
   vi.stubGlobal("fetch", vi.fn(async (url: string, _init?: RequestInit) => url === "/api/marketplace-config?workspace=v3" ? Response.json({ mode: "live" }) : Response.json({ error: { message: "Configure the NeMo username and password on the Marketplace server." } }, { status: 503 })));
@@ -646,8 +885,39 @@ it.each(["Guardrail", "Profile"] as const)("creates %s with a hidden stable ID a
   expect(sent.draft.status).toBeUndefined(); expect(sent.role).toBeUndefined();
   expect(screen.queryByText("Fabricated demo data")).toBeNull();
 });
+it("keeps only View in Tech tasks and offers Configure then Go Evaluate in the detail", async () => {
+  const item = liveEntity("guardrail-abc", "Guardrail", { availableActions: ["implement"], status: "DRAFT", deployed: null });
+  const fetcher = serveWorkspace([item], "IT Admin");
+  const original = fetcher.getMockImplementation()!;
+  fetcher.mockImplementation(async (url, init) => {
+    const response = await original(url, init);
+    if (url !== "/api/nmgr/commands") return response;
+    const saved = await response.json();
+    const command = JSON.parse(String(init?.body));
+    saved.revision++;
+    Object.assign(saved.state.entities[0], { config: command.config, sourcePending: false, status: "TEST READY", effectiveStatus: "TEST READY", availableActions: ["evaluate"] });
+    return Response.json(saved);
+  });
+  render(<NmgrMode />);
+  const view = await screen.findByRole("button", { name: "View guardrail-abc" });
+  expect(view.textContent).toBe("View");
+  expect(screen.queryByRole("button", { name: /^Configure/ })).toBeNull();
+  fireEvent.click(view);
+  fireEvent.click(await screen.findByRole("button", { name: "Configure" }));
+  const dialog = within(screen.getByRole("dialog", { name: "Tech Configuration" }));
+  expect(dialog.queryByLabelText("Guardrail provider")).toBeNull();
+  fireEvent.change(dialog.getByRole("combobox", { name: /Scanner type/ }), { target: { value: "regex" } });
+  fireEvent.change(dialog.getByRole("textbox", { name: /Regex pattern/ }), { target: { value: String.raw`\bSECRET\b` } });
+  fireEvent.click(dialog.getByRole("button", { name: "Save configuration" }));
+  expect(await screen.findByRole("button", { name: "Go Evaluate" })).toBeTruthy();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Back to list" }));
+  expect(await screen.findByRole("button", { name: "View guardrail-abc" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Go Evaluate/ })).toBeNull();
+});
+
 it("resizes the Tech drawer, preserves JSON in full screen and confirms unsaved edits", async () => {
-  serveWorkspace([liveEntity("custom", "Guardrail", { status: "DRAFT", deployed: null })], "IT Admin");
+  serveWorkspace([liveEntity("custom", "Guardrail", { availableActions: ["implement"], status: "DRAFT", deployed: null })], "IT Admin");
   render(<NmgrMode />);
   fireEvent.click(await screen.findByRole("button", { name: "View custom" }));
   const configure = await screen.findByRole("button", { name: "Configure" });
@@ -677,7 +947,7 @@ it("resizes the Tech drawer, preserves JSON in full screen and confirms unsaved 
 });
 
 it("corrects a rejected draft in place and refreshes the filtered page after sync", async () => {
-  const entities = Array.from({ length: 11 }, (_, i) => liveEntity(`record-${i}`, "Guardrail", { status: "DRAFT", deployed: null, sourcePending: true }));
+  const entities = Array.from({ length: 11 }, (_, i) => liveEntity(`record-${i}`, "Guardrail", { availableActions: ["implement"], status: "DRAFT", deployed: null, sourcePending: true }));
   const fetcher = serveWorkspace(entities, "IT Admin");
   const original = fetcher.getMockImplementation()!;
   const revisions: number[] = [];
@@ -688,7 +958,8 @@ it("corrects a rejected draft in place and refreshes the filtered page after syn
     revisions.push(command.expectedRevision);
     const saved = await response.json();
     saved.revision = revisions.length + 1;
-    Object.assign(saved.state.entities[10], { config: command.config, sourcePending: false, status: revisions.length === 1 ? "DRAFT" : "TEST READY" });
+    const status = revisions.length === 1 ? "DRAFT" : "TEST READY";
+    Object.assign(saved.state.entities[10], { config: command.config, sourcePending: false, status, effectiveStatus: status, availableActions: status === "DRAFT" ? ["implement"] : ["evaluate"] });
     saved.jobs[command.id] = { actor: "u", purpose: "draft-sync", phase: "sync-policy-save", status: revisions.length === 1 ? "failed" : "done",
       canCorrect: revisions.length === 1, message: "Check rule ID\nSupplemental diagnostics" };
     return Response.json(saved);
@@ -703,14 +974,14 @@ it("corrects a rejected draft in place and refreshes the filtered page after syn
   fireEvent.click(screen.getByRole("button", { name: /^View record-/ }));
   fireEvent.click(screen.getByRole("button", { name: "Configure" }));
   fireEvent.keyDown(within(screen.getByRole("dialog")).getByLabelText("NeMo Policy JSON"), { key: "Tab" });
-  fireEvent.click(screen.getByRole("button", { name: "Save & Sync" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save configuration" }));
   expect(await screen.findByText("Check rule ID")).toBeTruthy();
-  expect(screen.getByLabelText("Source").hasAttribute("disabled")).toBe(true);
+  expect(screen.queryByLabelText("Guardrail provider")).toBeNull();
   const editor = within(screen.getByRole("dialog")).getByLabelText("NeMo Policy JSON") as HTMLTextAreaElement;
   const policy = JSON.parse(editor.value);
   policy.rules[0].id = "fixed";
   fireEvent.change(editor, { target: { value: JSON.stringify(policy) } });
-  fireEvent.click(screen.getByRole("button", { name: "Save & Sync" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save configuration" }));
   await screen.findByText("Saved and synced to an unpublished NeMo draft.");
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(revisions).toEqual([1, 2]);
@@ -724,7 +995,7 @@ it("corrects a rejected draft in place and refreshes the filtered page after syn
 });
 
 it("keeps edits available for copying and blocks another save if the record has changed", async () => {
-  const record = liveEntity("conflicting", "Guardrail", { status: "DRAFT", deployed: null });
+  const record = liveEntity("conflicting", "Guardrail", { availableActions: ["implement"], status: "DRAFT", deployed: null });
   const fetcher = serveWorkspace([record], "IT Admin");
   const original = fetcher.getMockImplementation()!;
   let rejected = false;
@@ -745,9 +1016,9 @@ it("keeps edits available for copying and blocks another save if the record has 
   fireEvent.click(await screen.findByRole("button", { name: "Configure" }));
   fireEvent.keyDown(screen.getByLabelText("NeMo Policy JSON"), { key: "Tab" });
   const content = (screen.getByLabelText("NeMo Policy JSON") as HTMLTextAreaElement).value;
-  fireEvent.click(screen.getByRole("button", { name: "Save & Sync" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save configuration" }));
   await screen.findByText(/This record changed/);
-  expect(screen.getByRole("button", { name: "Save & Sync" }).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("button", { name: "Save configuration" }).hasAttribute("disabled")).toBe(true);
   expect((screen.getByLabelText("NeMo Policy JSON") as HTMLTextAreaElement).value).toBe(content);
 });
 
@@ -770,17 +1041,17 @@ it("withholds Configure while draft synchronization needs verification", async (
 });
 
 it("lets Tech correct a definitely rejected draft configuration", async () => {
-  const snapshot = { revision: 2, actor: { id: "tech", name: "Tech", role: "IT Admin", unit: "ISS" }, state: { entities: [{ id: "control", name: "Rejected control", provider: "NeMo", kind: "Guardrail", status: "DRAFT", version: 1, unit: "ISS", runs: [], refs: [], updated: "2026-10-21T00:00:00Z" }], audit: [] }, jobs: { control: { actor: "tech", canResume: true, canCorrect: true, purpose: "draft-sync", status: "failed", phase: "sync-policy-save" } }, bindings: {} };
+  const snapshot = { revision: 2, actor: { id: "tech", name: "Tech", role: "IT Admin", unit: "ISS" }, state: { entities: [liveEntity("control", "Guardrail", { name: "Rejected control", status: "DRAFT", availableActions: ["implement"], deployed: null, updated: "2026-10-21T00:00:00Z" })], audit: [] }, jobs: { control: { actor: "tech", canResume: true, canCorrect: true, purpose: "draft-sync", status: "failed", phase: "sync-policy-save" } }, bindings: {} };
   vi.stubGlobal("fetch", vi.fn(async (url: string, _init?: RequestInit) => url === "/api/marketplace-config?workspace=v3" ? Response.json({ mode: "live" }) : Response.json(snapshot)));
   render(<NmgrMode />);
   fireEvent.click(await screen.findByText("Rejected control"));
   fireEvent.click(screen.getByRole("button", { name: "Configure" }));
-  expect(await screen.findByRole("button", { name: "Save & Sync" })).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Run evaluation" })).toBeNull();
+  expect(await screen.findByRole("button", { name: "Save configuration" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Evaluate" })).toBeNull();
 });
-it("shows the implementation configuration after a User draft and lets Tech pick a source", async () => {
+it("saves one automatically versioned configuration without a Tech provider choice", async () => {
   let sent: any;
-  const snapshot = { revision: 1, sources: ["NeMo", "F5"], actor: { id: "tech", name: "Engineer", role: "IT Admin", unit: "ISS" }, state: { entities: [liveEntity("pending-control", "Guardrail", { deployed: null, status: "DRAFT", sourcePending: true })], audit: [] }, jobs: {}, bindings: {} };
+  const snapshot = { revision: 1, sources: ["NeMo", "F5"], actor: { id: "tech", name: "Engineer", role: "IT Admin", unit: "ISS" }, state: { entities: [liveEntity("pending-control", "Guardrail", { availableActions: ["implement"], deployed: null, status: "DRAFT", sourcePending: true })], audit: [] }, jobs: {}, bindings: {} };
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     if (url === "/api/marketplace-config?workspace=v3") return Response.json({ mode: "live" });
     if (url === "/api/nmgr/commands") { sent = JSON.parse(init!.body as string); return Response.json({ error: { message: "test conflict" } }, { status: 409 }); }
@@ -789,20 +1060,21 @@ it("shows the implementation configuration after a User draft and lets Tech pick
   render(<NmgrMode />);
   fireEvent.click(await screen.findByRole("button", { name: "pending-control" }));
   fireEvent.click(screen.getByRole("button", { name: "Configure" }));
-  expect((screen.getByLabelText("Source") as HTMLSelectElement).value).toBe("NeMo");
-  expect(screen.getByRole("textbox", { name: "NeMo Policy JSON" })).toBeTruthy();
+  expect(screen.queryByLabelText("Guardrail provider")).toBeNull();
+  expect(screen.queryByLabelText("Version name")).toBeNull();
+  expect(screen.queryByLabelText("Version description")).toBeNull();
   expect(screen.getByRole("dialog", { name: "Tech Configuration" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Save & Sync" }).hasAttribute("disabled")).toBe(true);
-  fireEvent.change(screen.getByLabelText("Source"), { target: { value: "F5" } });
+  expect(screen.getByRole("button", { name: "Save configuration" }).hasAttribute("disabled")).toBe(true);
   fireEvent.change(screen.getByRole("textbox", { name: /LLM prompt/ }), { target: { value: "Block secrets" } });
   fireEvent.click(screen.getByRole("button", { name: "Save configuration" }));
-  await waitFor(() => expect(sent?.provider).toBe("F5"));
+  await waitFor(() => expect(sent?.config.versionName).toBe("v1"));
+  expect(sent).not.toHaveProperty("provider");
   expect(sent.action).toBe("implement");
   expect(await screen.findByText("test conflict", { exact: false })).toBeTruthy();
   expect((screen.getByRole("textbox", { name: /LLM prompt/ }) as HTMLTextAreaElement).value).toBe("Block secrets");
 });
 it("explains NeMo custom JSON and prevents natural-language synchronization without losing the input", async () => {
-  const fetcher = serveWorkspace([liveEntity("custom-control", "Guardrail", { deployed: null, status: "DRAFT" })], "IT Admin");
+  const fetcher = serveWorkspace([liveEntity("custom-control", "Guardrail", { availableActions: ["implement"], deployed: null, status: "DRAFT" })], "IT Admin");
   render(<NmgrMode />);
   fireEvent.click(await screen.findByRole("button", { name: "custom-control" }));
   fireEvent.click(screen.getByRole("button", { name: "Configure" }));
@@ -810,36 +1082,39 @@ it("explains NeMo custom JSON and prevents natural-language synchronization with
   expect(screen.queryByRole("textbox", { name: /LLM prompt/ })).toBeNull();
   expect(screen.queryByLabelText("Direction")).toBeNull();
   fireEvent.change(editor, { target: { value: "Block private customer information" } });
-  expect(screen.getByRole("button", { name: "Save & Sync" }).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("button", { name: "Save configuration" }).hasAttribute("disabled")).toBe(true);
   expect(screen.getByRole("alert").textContent).toContain("valid NeMo Policy JSON");
-  fireEvent.click(screen.getByRole("button", { name: "Save & Sync" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save configuration" }));
   expect(fetcher.mock.calls.some(([url]) => url === "/api/nmgr/commands")).toBe(false);
   expect((editor as HTMLTextAreaElement).value).toBe("Block private customer information");
-  const definition = JSON.stringify({ schema_version: 1, kind: "Policy", rules: [{ id: "control" }], tests: [] });
+  const missingStage = { schema_version: 1, kind: "Policy", rules: [{ id: "control" }], tests: [] };
+  fireEvent.change(editor, { target: { value: JSON.stringify(missingStage) } });
+  expect(screen.getByRole("alert").textContent).toContain("rule stages");
+  expect(screen.getByRole("button", { name: "Save configuration" }).hasAttribute("disabled")).toBe(true);
+  const definition = JSON.stringify({ ...missingStage, rules: [{ id: "control", stages: ["input"] }] });
   fireEvent.change(editor, { target: { value: definition } });
-  expect(screen.getByRole("button", { name: "Save & Sync" }).hasAttribute("disabled")).toBe(false);
-  fireEvent.click(screen.getByRole("button", { name: "Save & Sync" }));
+  expect(screen.getByRole("button", { name: "Save configuration" }).hasAttribute("disabled")).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Save configuration" }));
   await waitFor(() => expect(fetcher.mock.calls.some(([url]) => url === "/api/nmgr/commands")).toBe(true));
   const call = fetcher.mock.calls.find(([url]) => url === "/api/nmgr/commands")!;
   expect(JSON.parse(call[1]!.body as string).config.content).toBe(definition);
 });
-it("keeps F5 GenAI prompts while switching the provider-specific custom editor", async () => {
-  const snapshot = { revision: 1, sources: ["NeMo", "F5"], actor: { id: "tech", name: "Tech", role: "IT Admin", unit: "ISS" }, state: { entities: [liveEntity("source-control", "Guardrail", { deployed: null, status: "DRAFT", sourcePending: true })], audit: [] }, jobs: {}, bindings: {} };
+it("retains the input while switching between prompt and JSON formats", async () => {
+  const snapshot = { revision: 1, sources: ["NeMo", "F5"], actor: { id: "tech", name: "Tech", role: "IT Admin", unit: "ISS" }, state: { entities: [liveEntity("source-control", "Guardrail", { availableActions: ["implement"], deployed: null, status: "DRAFT", sourcePending: true })], audit: [] }, jobs: {}, bindings: {} };
   vi.stubGlobal("fetch", vi.fn(async (url: string) => Response.json(url === "/api/marketplace-config?workspace=v3" ? { mode: "live" } : snapshot)));
   render(<NmgrMode />);
   fireEvent.click(await screen.findByRole("button", { name: "source-control" }));
   fireEvent.click(screen.getByRole("button", { name: "Configure" }));
-  fireEvent.change(screen.getByLabelText("Source"), { target: { value: "F5" } });
   fireEvent.change(screen.getByRole("textbox", { name: /LLM prompt/ }), { target: { value: "Block secrets" } });
   expect(screen.getByRole("button", { name: "Save configuration" }).hasAttribute("disabled")).toBe(false);
-  fireEvent.change(screen.getByLabelText("Source"), { target: { value: "NeMo" } });
+  fireEvent.change(screen.getByRole("combobox", { name: /Scanner type/ }), { target: { value: "policy" } });
   expect((screen.getByRole("textbox", { name: "NeMo Policy JSON" }) as HTMLTextAreaElement).value).toBe("Block secrets");
-  expect(screen.getByRole("button", { name: "Save & Sync" }).hasAttribute("disabled")).toBe(true);
-  fireEvent.change(screen.getByLabelText("Source"), { target: { value: "F5" } });
+  expect(screen.getByRole("button", { name: "Save configuration" }).hasAttribute("disabled")).toBe(true);
+  fireEvent.change(screen.getByRole("combobox", { name: /Scanner type/ }), { target: { value: "custom" } });
   expect(screen.getByRole("button", { name: "Save configuration" }).hasAttribute("disabled")).toBe(false);
 });
 it("labels a saved NeMo custom definition as Policy JSON instead of an LLM prompt", async () => {
-  serveWorkspace([liveEntity("saved-custom", "Guardrail", { deployed: null, status: "TEST READY", config: { scannerType: "custom", content: '{"kind":"Policy"}', direction: "request", versionName: "v1", versionDescription: "" } })], "IT Admin");
+  serveWorkspace([liveEntity("saved-custom", "Guardrail", { deployed: null, status: "TEST READY", availableActions: ["evaluate"], config: { scannerType: "custom", content: '{"kind":"Policy"}', direction: "request", versionName: "v1", versionDescription: "" } })], "IT Admin");
   render(<NmgrMode />);
   fireEvent.click(await screen.findByRole("button", { name: "saved-custom" }));
   expect(screen.getByRole("heading", { name: "NeMo Policy JSON" })).toBeTruthy();
@@ -923,27 +1198,35 @@ it("shows a provider evaluation as running while the preceding operation finishe
   expect(screen.queryByText(/queued|in queue/i)).toBeNull();
   expect(screen.queryByRole("alert")).toBeNull();
 });
-it("removes provider acceptance tests and does not expose a mock evaluation as sign-off evidence", async () => {
+it("reports missing Evaluation configuration without offering inline cases or submitting a command", async () => {
   window.history.replaceState(null, "", "/v3/guardrails?role=tech#Guardrail/tests/ne-mo-live");
   const record = liveEntity("ne-mo-live", "Guardrail", {
-    status: "TEST READY", deployed: null, sourcePending: false, provider: "NeMo",
+    status: "TEST READY", availableActions: ["evaluate"], deployed: null, sourcePending: false, provider: "NeMo",
     config: { scannerType: "keyword", direction: "request", content: "secret", versionName: "v1", versionDescription: "" },
   });
-  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
-    if (url === "/api/marketplace-config?workspace=v3") return Response.json({ mode: "live", independentEvaluation: true, independentEvaluationMock: true });
+  const fetcher = vi.fn(async (url: string) => {
+    if (url === "/api/marketplace-config?workspace=v3") return Response.json({ mode: "live", independentEvaluation: false });
+    if (url.includes("/guardrail-evaluation?")) return Response.json({ error: { message: "Evaluation URL is missing." } }, { status: 503 });
     return Response.json({ revision: 1, actor: { id: "tech", name: "Tech", role: "IT Admin", unit: "ISS" }, state: { entities: [record], audit: [] }, jobs: {}, bindings: {} });
-  }));
+  });
+  vi.stubGlobal("fetch", fetcher);
   render(<NmgrMode />);
   expect(await screen.findByText("ne-mo-live")).toBeTruthy();
   expect(screen.queryByRole("heading", { name: "Acceptance tests (required for sign-off)" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Run tests" })).toBeNull();
   expect(screen.queryByRole("region", { name: "Independent evaluation" })).toBeNull();
   expect(screen.queryByText("Provider acceptance for sign-off")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Evaluate" }));
+  const drawer = within(await screen.findByRole("dialog", { name: "Evaluate Guardrail" }));
+  expect(await drawer.findByText("Evaluation URL is missing.")).toBeTruthy();
+  expect(drawer.queryByText(/Should block|Should allow|Examples|Mock evaluation/i)).toBeNull();
+  expect(drawer.queryByLabelText("Dataset")).toBeNull();
+  expect(fetcher.mock.calls.some(([url]) => url === "/api/nmgr/commands")).toBe(false);
 });
 
 it("hides terminal lifecycle records from the workbench list", async () => {
   serveWorkspace([
-    liveEntity("active-control", "Guardrail", { status: "DRAFT", deployed: null }),
+    liveEntity("active-control", "Guardrail", { availableActions: ["implement"], status: "DRAFT", deployed: null }),
     liveEntity("cancelled-control", "Guardrail", { status: "CANCELED", deployed: null }),
     liveEntity("retired-control", "Guardrail", { status: "DECOMMISSIONED", deployed: 1 }),
   ], "IT Admin");
@@ -962,17 +1245,25 @@ it("takes Tech from the unified Profiles list to the evaluation form", async () 
     if (url === "/api/marketplace-config?workspace=v3") return Response.json({ mode: "live", demoRoleSwitching: true });
     const requested = new Headers(init?.headers).get("X-Marketplace-Role");
     const role = requested === "IT Admin" ? "IT Admin" : requested === "User Admin" ? "User Admin" : "User";
-    return Response.json({ revision: 1, actor: { id: role, name: role, role, unit: "ISS" }, state: { entities: [profile, guard], audit: [] }, jobs: {}, bindings: {} });
+    if (url.includes("/guardrail-evaluation?")) {
+      expect(requested).toBe("IT Admin");
+      return evaluationSetup(url);
+    }
+    const item = { ...profile, availableActions: role === "IT Admin" ? ["evaluate"] : [] };
+    return Response.json({ revision: 1, actor: { id: role, name: role, role, unit: "ISS" }, state: { entities: [item, guard], audit: [] }, jobs: {}, bindings: {} });
   }));
   render(<NmgrMode />);
   expect(await screen.findByRole("heading", { name: "Profiles" })).toBeTruthy();
+  fireEvent.click(await screen.findByRole("button", { name: "View Retail Banking Assistant" }));
+  expect(screen.queryByRole("button", { name: /evaluate/i })).toBeNull();
   fireEvent.change(screen.getByLabelText("Workbench"), { target: { value: "IT Admin" } });
   fireEvent.click(await screen.findByRole("button", { name: "Profiles" }));
   fireEvent.click(await screen.findByRole("button", { name: "View Retail Banking Assistant" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Evaluate Profile" }));
-  await waitFor(() => expect(window.location.hash).toBe("#Profile/tests/retail-profile"));
+  fireEvent.click(await screen.findByRole("button", { name: "Go Evaluate" }));
+  expect(screen.getByRole("dialog", { name: "Evaluate Profile" })).toBeTruthy();
+  expect(await screen.findByRole("option", { name: "Customer secrets · v3" })).toBeTruthy();
   expect(screen.queryByRole("columnheader", { name: "Backend Status" })).toBeNull();
-  expect(within(screen.getByRole("dialog", { name: "Profile Evaluation details" })).getByRole("heading", { name: "Retail Banking Assistant" })).toBeTruthy();
+  expect(screen.getByLabelText("Dataset")).toBeTruthy();
 });
 
 it("shows a compact backend summary in the list and collapses raw sync diagnostics in details", async () => {
@@ -992,6 +1283,7 @@ it("shows a compact backend summary in the list and collapses raw sync diagnosti
   expect(details.hasAttribute("open")).toBe(false);
   expect(within(details).getByText(/NeMo draft sync: synchronized/)).toBeTruthy();
   expect(within(details).getByText("Published version: r2-abc")).toBeTruthy();
+  expect(details.textContent).not.toMatch(/Deployed project|Evaluation project/);
   expect(screen.queryByText("Not queried")).toBeNull();
 });
 
@@ -1033,4 +1325,32 @@ it("adds filtered F5 defaults and a custom rule together without crossing provid
   fireEvent.click(screen.getByRole("button", { name: "Add all matches · F5 (2)" }));
   expect(screen.getByText("3 selected")).toBeTruthy();
   expect((screen.getByRole("checkbox", { name: "other" }) as HTMLInputElement).disabled).toBe(true);
+});
+
+it("confirms remaining upstream counts in V3 and only submits reviewed backup IDs", async () => {
+  const backup = liveEntity("cleanup-rule", "Guardrail", {
+    status: "CANCELED", deployed: null, canManageTrash: true,
+    cleanup: { nemo: 1, f5: 2, unverified: true, partial: true, busy: false },
+  });
+  const fetcher = serveWorkspace([backup]);
+  const original = fetcher.getMockImplementation()!;
+  const sent: unknown[] = [];
+  fetcher.mockImplementation(async (url, init) => {
+    const result = await original(url, init);
+    if (url !== "/api/nmgr/commands") return result;
+    sent.push(JSON.parse(String(init?.body)));
+    return Response.json({ ...await result.json(), revision: 2, state: { entities: [], audit: [] } });
+  });
+  render(<NmgrMode />);
+  fireEvent.click(await screen.findByRole("button", { name: "Trash" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Delete cleanup-rule permanently" }));
+  const confirm = within(await screen.findByRole("alertdialog"));
+  expect(confirm.getByText("Upstream deletion · NeMo × 1 · F5 × 2")).toBeTruthy();
+  expect(confirm.getByText(/Previously removed/)).toBeTruthy();
+  expect(confirm.getByText(/without a verified Workspace/)).toBeTruthy();
+  expect(sent).toEqual([]);
+  fireEvent.click(confirm.getByRole("button", { name: "Delete backups and resources" }));
+  await screen.findByText(/Backups deleted. Upstream resources without/);
+  expect(sent).toEqual([{ type: "purge", ids: ["cleanup-rule"], expectedRevision: 1, requestId: expect.any(String), deleteUpstream: true }]);
+  expect(screen.queryByRole("alertdialog")).toBeNull();
 });

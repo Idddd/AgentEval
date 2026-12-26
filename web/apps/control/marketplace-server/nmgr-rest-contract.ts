@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { modeCommandSchema } from "./nmgr-dashboard-mode";
-import { caseSchema, draftSchema } from "./nmgr-contract";
+import { draftSchema, purgeSchema, evaluationSelection } from "./nmgr-contract";
 import { unifiedConfigSchema } from "../src/features/business-demo/evaluation";
 
 export const restBase = "/api/nmgr/v1";
@@ -22,14 +22,22 @@ export const updateBody = z.object({ ...mutationEnvelope, draft: updateDraft }).
 export const actionBody = z.object(mutationEnvelope).strict();
 export const retireBody = z.object({ ...mutationEnvelope, reason: z.string().trim().max(2000).optional() }).strict();
 export const rejectBody = z.object({ ...mutationEnvelope, reason: z.string().trim().min(1).max(2000) }).strict();
-export const implementBody = z.object({ ...mutationEnvelope, provider: z.enum(["NeMo", "F5"]), config: unifiedConfigSchema.strict() }).strict();
-export const evaluateBody = z.object({ ...mutationEnvelope, dataset: z.string().min(1).max(160), cases: z.array(caseSchema).max(500).optional() }).strict();
+const reviewRunId = z.string().trim().min(1).max(256);
+const guardrailApproval = z.union([actionBody, actionBody.extend({ reviewRunId, provider: z.enum(["NeMo", "F5"]) })]);
+const returnBody = actionBody.extend({ reviewRunId, reason: z.string().trim().min(1).max(500) });
+export const implementBody = z.object({ ...mutationEnvelope, provider: z.enum(["NeMo", "F5"]).optional(), config: unifiedConfigSchema.strict() }).strict();
+export const evaluateBody = z.object({ ...mutationEnvelope, dataset: z.string().trim().min(1).max(160), evaluation: evaluationSelection }).strict();
 export const reconcileBody = z.object({ ...mutationEnvelope, remoteId: z.uuid().optional() }).strict();
-export type RestRoute = { method: "GET" | "POST" | "PUT"; path: string; operationId: string; tag: string; mode: string; summary: string; kind?: "Guardrail" | "Profile"; action?: string; query?: z.ZodType; body?: z.ZodType; response: string };
-export const restRoutes: RestRoute[] = [];
+export type RestRoute = { method: "GET" | "POST" | "PUT" | "DELETE"; path: string; operationId: string; tag: string; mode: string; summary: string; kind?: "Guardrail" | "Profile"; action?: string; query?: z.ZodType; body?: z.ZodType; response: string };
+export const restRoutes: RestRoute[] = [
+  { method: "GET", path: "/trash", tag: "Trash", operationId: "listTrash", mode: "trash", query: entityQuery, response: "ResourceList", summary: "List deleted managed resources in scope" },
+  { method: "POST", path: "/trash/purge", tag: "Trash", operationId: "purgeTrash", mode: "purge", action: "purge", body: purgeSchema, response: "TrashPurge", summary: "Remove reviewed backups and explicitly confirmed Workspace-created upstream resources" },
+];
 for (const [collection, kind] of [["guardrails", "Guardrail"], ["profiles", "Profile"]] as const) {
   const path = `/${collection}`, tag = kind === "Profile" ? "Profiles" : "Guardrails";
   const add = (route: Omit<RestRoute, "tag" | "kind">) => restRoutes.push({ ...route, tag, kind });
+  add({ method: "DELETE", path: path + "/{id}", operationId: "delete" + kind, mode: "command", action: "delete", body: retireBody, response: "ResourceMutation", summary: "Move a managed resource to Trash without deleting provider data" });
+  add({ method: "POST", path: path + "/{id}/restore", operationId: "restore" + kind, mode: "command", action: "restore", body: actionBody, response: "ResourceMutation", summary: "Restore a backup as a new draft" });
   add({ method: "GET", path, operationId: `list${tag}`, mode: "entities", query: entityQuery, response: "ResourceList", summary: `List ${collection} with server-side filtering and pagination` });
   add({ method: "GET", path: `${path}/{id}`, operationId: `get${kind}`, mode: "detail", response: "ResourceDetail", summary: `Read ${kind} configuration, references and synchronization state` });
   add({ method: "GET", path: `${path}/{id}/versions`, operationId: `list${kind}Versions`, mode: "versions", response: "BusinessVersionList", summary: `List recorded Marketplace business versions of this ${kind}, newest first` });
@@ -37,18 +45,19 @@ for (const [collection, kind] of [["guardrails", "Guardrail"], ["profiles", "Pro
   add({ method: "POST", path, operationId: `create${kind}`, mode: "command", action: "create", body: createBody, response: "ResourceMutation", summary: `Create a ${kind} through the existing workflow` });
   add({ method: "PUT", path: `${path}/{id}`, operationId: `edit${kind}`, mode: "command", action: "edit", body: updateBody, response: "ResourceMutation", summary: `Replace editable ${kind} draft fields` });
   add({ method: "POST", path: `${path}/{id}/revisions`, operationId: `revise${kind}`, mode: "command", action: "revise", body: updateBody, response: "ResourceMutation", summary: `Create the next ${kind} business revision` });
-  add({ method: "POST", path: `${path}/{id}/approval-requests`, operationId: `request${kind}Approval`, mode: "command", action: "request", body: actionBody, response: "ResourceMutation", summary: `Submit ${kind} for sign-off` });
+  add({ method: "POST", path: `${path}/{id}/approval-requests`, operationId: `request${kind}Approval`, mode: "command", action: "request", body: kind === "Guardrail" ? guardrailApproval : actionBody, response: "ResourceMutation", summary: `Submit ${kind} for sign-off` });
   add({ method: "POST", path: `${path}/{id}/deployments`, operationId: `deploy${kind}`, mode: "command", action: "deploy", body: actionBody, response: "ResourceMutation", summary: `Queue publication of the approved ${kind}` });
-  add({ method: "POST", path: `${path}/{id}/cancel`, operationId: `cancel${kind}`, mode: "command", action: "cancel", body: retireBody, response: "ResourceMutation", summary: `Cancel an unsigned ${kind} and end its lifecycle (soft delete, no further transitions)` });
-  add({ method: "POST", path: `${path}/{id}/decommission`, operationId: `decommission${kind}`, mode: "command", action: "decommission", body: retireBody, response: "ResourceMutation", summary: `Decommission a signed-off or deployed ${kind} (soft delete, no further transitions)` });
+  add({ method: "POST", path: `${path}/{id}/cancel`, operationId: `cancel${kind}`, mode: "command", action: "cancel", body: retireBody, response: "ResourceMutation", summary: `Cancel an unsigned ${kind} and end its lifecycle (recoverable in Trash)` });
+  add({ method: "POST", path: `${path}/{id}/decommission`, operationId: `decommission${kind}`, mode: "command", action: "decommission", body: retireBody, response: "ResourceMutation", summary: `Decommission a signed-off or deployed ${kind} (recoverable in Trash)` });
 }
 restRoutes.push(
   { method: "GET", path: currentActorRoute, operationId: "getCurrentMarketplaceActor", tag: "Identity", mode: "identity", response: "CurrentMarketplaceActor", summary: "Read the current Marketplace identity, workbench role and control unit" },
-  { method: "POST", path: "/guardrails/{id}/implementation", operationId: "implementGuardrail", tag: "Guardrails", mode: "command", kind: "Guardrail", action: "implement", body: implementBody, response: "ResourceMutation", summary: "Tech selects the provider and saves implementation" },
-  { method: "POST", path: "/guardrails/{id}/evaluations", operationId: "evaluateGuardrail", tag: "Evaluations", mode: "command", kind: "Guardrail", action: "evaluate", body: evaluateBody, response: "ResourceMutation", summary: "Queue a real provider evaluation" },
+  { method: "POST", path: "/guardrails/{id}/provider-rejections", operationId: "returnGuardrailToTech", tag: "Guardrails", mode: "command", kind: "Guardrail", action: "return-to-tech", body: returnBody, response: "ResourceMutation", summary: "Return the evaluated Guardrail to Tech with a reason" },
+  { method: "POST", path: "/guardrails/{id}/implementation", operationId: "implementGuardrail", tag: "Guardrails", mode: "command", kind: "Guardrail", action: "implement", body: implementBody, response: "ResourceMutation", summary: "Save the rule for evaluation on compatible providers" },
+  { method: "POST", path: "/guardrails/{id}/evaluations", operationId: "evaluateGuardrail", tag: "Evaluations", mode: "command", kind: "Guardrail", action: "evaluate", body: evaluateBody, response: "ResourceMutation", summary: "Evaluate a Guardrail revision" },
   { method: "POST", path: "/profiles/{id}/evaluation-requests", operationId: "requestProfileEvaluation", tag: "Evaluations", mode: "command", kind: "Profile", action: "request-evaluation", body: actionBody, response: "ResourceMutation", summary: "Submit a saved Profile revision to Tech for evaluation" },
-  { method: "POST", path: "/profiles/{id}/evaluations", operationId: "evaluateProfile", tag: "Evaluations", mode: "command", kind: "Profile", action: "evaluate", body: evaluateBody, response: "ResourceMutation", summary: "Run a real NeMo acceptance evaluation for a Profile revision" },
-  { method: "GET", path: "/profile-evaluation-candidates", operationId: "listProfileEvaluationCandidates", tag: "Evaluations", mode: "profile-evaluations", query: entityQuery, response: "ResourceList", summary: "List scoped Profile revisions for the Tech Profile Evaluation workbench" },
+  { method: "POST", path: "/profiles/{id}/evaluations", operationId: "evaluateProfile", tag: "Evaluations", mode: "command", kind: "Profile", action: "evaluate", body: evaluateBody, response: "ResourceMutation", summary: "Evaluate a Profile revision" },
+  { method: "GET", path: "/profile-evaluation-candidates", operationId: "listProfileEvaluationCandidates", tag: "Evaluations", mode: "profile-evaluations", kind: "Profile", query: entityQuery, response: "ResourceList", summary: "List scoped Profile revisions for the Tech Profile Evaluation workbench" },
   { method: "GET", path: "/evaluation-candidates", operationId: "listEvaluationCandidates", tag: "Evaluations", mode: "candidates", kind: "Guardrail", query: entityQuery, response: "ResourceList", summary: "List implemented Guardrails ready for evaluation" },
   { method: "GET", path: "/evaluations", operationId: "listEvaluations", tag: "Evaluations", mode: "evaluations", query: evaluationQuery, response: "EvaluationList", summary: "List recorded evaluation runs and evidence" },
   { method: "GET", path: "/evaluations/{id}", operationId: "getEvaluation", tag: "Evaluations", mode: "evaluation", response: "EvaluationDetail", summary: "Read a recorded evaluation by run ID" },

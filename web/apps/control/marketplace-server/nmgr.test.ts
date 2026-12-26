@@ -1,3 +1,5 @@
+import { DeploymentError } from "./diagnostics";
+import { guardrailEvaluation } from "./guardrail-evaluation";
 import { describe, expect, it, vi } from "vitest";
 import { NmgrService, type NmgrDocument, type NmgrPersistence, type NmgrActor } from "./nmgr";
 
@@ -23,6 +25,19 @@ async function command(f: ReturnType<typeof fixture>, actor: NmgrActor, input: R
   return f.service.command(actor, { requestId: crypto.randomUUID(), expectedRevision: snapshot.revision, ...input }, f.remote);
 }
 describe("V2 authoritative workflow", () => {
+  it("fills only missing scope fields on new writes and legacy reads", async () => {
+    const f = fixture();
+    await command(f, user, { type: "create", draft: { ...draft, location: "sg", attributes: { bu: "CBG", agent: "", data: "Personal" } } });
+    const doc = (await f.db.readDocument<NmgrDocument>("nmgr:test"))!;
+    const entity = doc.state.entities[0]!;
+    expect(entity).toMatchObject({ location: "SG", attributes: { bu: "CBG", agent: "ALL", data: "Personal" } });
+    entity.location = "—";
+    entity.attributes = { bu: "", agent: "Employee", data: "  " };
+    await f.db.writeDocument("nmgr:test", doc);
+    expect((await f.service.snapshot(user)).state.entities[0]).toMatchObject({
+      unit: "ISS", location: "ALL", attributes: { bu: "ALL", agent: "Employee", data: "ALL" },
+    });
+  });
   it.each([
     [undefined, "results: expected array, received missing"],
     [null, "results: expected array, received null"],
@@ -68,6 +83,10 @@ describe("V2 authoritative workflow", () => {
     const evaluated = (await f.db.readDocument<NmgrDocument>("nmgr:test"))!;
     const profile = evaluated.state.entities.find(entity => entity.id === "rmg-profile")!;
     profile.status = "TEST PASSED";
+    const ref = profile.refs[0]!;
+    const released = evaluated.bindings[ref + "@1"]!;
+    Object.assign(evaluated.bindings[profile.id + "@1"]!, { validatedRunId: "profile-eval",
+      evaluatedRefs: { [ref]: { policyId: released.policyId, policyVersion: released.publishedVersion, enabledRuleIds: released.ruleIds, enabledRails: released.rails } } });
     profile.runs = [{ id: "profile-eval", version: profile.version, configurationRevision: profile.configurationRevision ?? 0, base: null,
       dataset: "Profile acceptance suite", passed: true, start: new Date().toISOString(), end: new Date().toISOString(), cases: 1, tester: "IT Admin",
       evidence: { source: "NeMo", status: "passed", results: [{ caseId: "case-1", passed: true }], failureReason: null },
@@ -77,7 +96,37 @@ describe("V2 authoritative workflow", () => {
     expect((await f.service.snapshot(rmg)).state.entities.find(e => e.id === "rmg-profile")?.status).toBe("SIGNOFF REQUESTED");
     expect((await f.service.snapshot(user)).state.entities).toHaveLength(1);
   });
-  it("records an Evaluate result as current acceptance evidence and unblocks sign-off", async () => {
+  it("treats a completed Guardrail provider report as eligible for sign-off even when cases failed", async () => {
+    const f = fixture();
+    await command(f, user, { type: "create", draft });
+    const doc = (await f.db.readDocument<NmgrDocument>("nmgr:test"))!;
+    Object.assign(doc.state.entities[0]!, { sourcePending: false, status: "TEST PASSED", provider: "NeMo", configurationRevision: 2 });
+    doc.bindings[`${draft.id}@1`] = { policyId: "remote-policy", revision: 2, validatedRunId: "failed-report" };
+    doc.state.entities[0]!.runs = [{
+      id: "failed-report", passed: false, version: 1, configurationRevision: 2, base: null, dataset: "Acceptance suite",
+      start: "2026-12-25T00:00:00Z", end: "2026-12-25T00:00:01Z", cases: 1, tester: "IT Admin",
+      evidence: { source: "NeMo", status: "failed", failureReason: "One or more cases did not match.",
+        results: [{ caseId: "case-1", passed: false, expectedDecision: "block", actualDecision: "allow" }] },
+    }];
+    await f.db.writeDocument("nmgr:test", doc);
+    const after = await f.service.snapshot(tech);
+    expect(after.state.entities[0]!.effectiveStatus).toBe("TEST PASSED");
+    await command(f, user, { type: "action", id: draft.id, action: "request" });
+    expect((await f.service.snapshot(tech)).state.entities[0]!.status).toBe("SIGNOFF REQUESTED");
+    await command(f, approver, { type: "action", id: draft.id, action: "approve" });
+    expect((await f.service.snapshot(tech)).state.entities[0]!.status).toBe("SIGNED OFF");
+  });
+  it("does not complete a Guardrail when the provider report has no matching evidence", async () => {
+    const f = fixture();
+    await command(f, user, { type: "create", draft });
+    const doc = (await f.db.readDocument<NmgrDocument>("nmgr:test"))!;
+    Object.assign(doc.state.entities[0]!, { sourcePending: false, status: "TEST READY", provider: "NeMo", configurationRevision: 2 });
+    doc.bindings[`${draft.id}@1`] = { policyId: "remote-policy", revision: 2, validatedRunId: "missing-report" };
+    await f.db.writeDocument("nmgr:test", doc);
+    await expect(command(f, user, { type: "action", id: draft.id, action: "request" })).rejects.toThrow();
+    expect((await f.service.snapshot(tech)).state.entities[0]!.status).toBe("TEST READY");
+  });
+  it("keeps independent results visible without authorizing an untested provider draft", async () => {
     const f = fixture();
     await command(f, user, { type: "create", draft });
     const doc = (await f.db.readDocument<NmgrDocument>("nmgr:test"))!;
@@ -87,21 +136,24 @@ describe("V2 authoritative workflow", () => {
     entity.provider = "NeMo";
     entity.configurationRevision = 2;
     await f.db.writeDocument("nmgr:test", doc);
+    const snapshot = { schemaVersion: 1 as const, targetId: "target", targetVersion: 1, configRevision: "7:1",
+      matched: 2, mismatches: 0, errors: 0, benchmarks: [{ name: "Original" }], datasets: [], bindings: [] };
     const result = await f.service.recordExternalEvaluation(tech, {
-      guardrail: draft.id, version: 1, configurationRevision: 2, runId: "evaluate-run-1",
+      snapshot, guardrail: draft.id, version: 1, configurationRevision: 2, runId: "evaluate-run-1",
       dataset: "Uploaded: cases.json", passed: true, status: "COMPLETED", cases: 2,
       results: [{ caseId: "case-1", passed: true }, { caseId: "case-2", passed: true }],
     });
     expect(result).toEqual({ recorded: true });
+    snapshot.benchmarks[0]!.name = "Changed";
     const passed = await f.service.snapshot(tech);
-    expect(passed.state.entities[0]?.status).toBe("TEST PASSED");
+    expect(passed.state.entities[0]?.runs[0]?.snapshot?.benchmarks[0]?.name).toBe("Original");
+    expect(passed.state.entities[0]?.status).toBe("TEST READY");
     expect(passed.state.entities[0]?.runs[0]).toMatchObject({
       id: "evaluate-run-1", dataset: "Uploaded: cases.json", passed: true, cases: 2,
       tester: "IT Admin", evidence: { source: "Evaluate", status: "COMPLETED" },
     });
     expect((await f.service.snapshot(user)).state.entities[0]?.runs).toHaveLength(1);
-    const requested = await command(f, user, { type: "action", id: draft.id, action: "request" });
-    expect(requested.state.entities.find(e => e.id === draft.id)?.status).toBe("SIGNOFF REQUESTED");
+    await expect(command(f, user, { type: "action", id: draft.id, action: "request" })).rejects.toThrow();
     // Replaying the same terminal report must not create another run.
     await f.service.recordExternalEvaluation(tech, {
       guardrail: draft.id, version: 1, configurationRevision: 2, runId: "evaluate-run-1",
@@ -219,6 +271,45 @@ describe("V2 authoritative workflow", () => {
     expect(entity.runs[0]?.passed).toBe(true);
     expect(entity.runs[0]?.cases).toBe(2);
   });
+  it("completes a Guardrail with failed native cases and keeps that receipt after a supplemental Evaluate result", async () => {
+    const f = fixture();
+    await command(f, user, { type: "create", draft });
+    await command(f, tech, { type: "action", id: draft.id, action: "implement", provider: "NeMo", config: { scannerType: "keyword", direction: "request", content: "secret", versionName: "v1", versionDescription: "" } });
+    await command(f, tech, { type: "evaluate", id: draft.id, dataset: "acceptance", cases: [{ input: "secret", expected: "block", phase: "input" }, { input: "hello", expected: "allow", phase: "input" }] });
+    const original = f.remote.request;
+    let policyId = "";
+    const revisionOf = async () => (await original(`/policies/${policyId}/definition`)).revision;
+    f.remote.request = async (path, method, body) => {
+      if (path.endsWith("/definition")) return original(path, method, body);
+      const start = path.match(/^\/policies\/([^/]+)\/definition\/test-runs$/);
+      if (start) { policyId = start[1]!; return { id: "failed-run", policyId, revision: await revisionOf(), status: "queued" }; }
+      if (path === `/policies/${policyId}/definition/test-runs/failed-run`) return { id: "failed-run", policyId, revision: await revisionOf(), status: "failed" };
+      if (path.startsWith("/test-runs/failed-run/cases")) return { items: [
+        { caseId: "case-1", passed: true, actualDecision: "block" },
+        { caseId: "case-2", passed: false, actualDecision: "block" },
+      ], nextCursor: null };
+      throw new Error(`unexpected remote call ${method} ${path}`);
+    };
+    for (let step = 0; step < 4; step++) await command(f, tech, { type: "advance", id: draft.id });
+    let entity = (await f.service.snapshot(tech)).state.entities[0]!;
+    expect(entity.status).toBe("TEST PASSED");
+    expect(entity.runs[0]?.passed).toBe(false);
+    expect(entity.runs[0]?.cases).toBe(2);
+    expect((await f.service.snapshot(tech)).state.entities[0]!.effectiveStatus).toBe("TEST PASSED");
+    expect((await f.db.readDocument<NmgrDocument>("nmgr:test"))!.bindings[`${draft.id}@1`]?.validatedRunId).toBe("failed-run");
+    const supplemental = await f.service.recordExternalEvaluation(tech, {
+      guardrail: draft.id, version: 1, configurationRevision: entity.configurationRevision!, runId: "evaluate-after", dataset: "UAT suite",
+      passed: true, status: "COMPLETED", cases: 1, results: [{ caseId: "s1", passed: true }],
+      startedAt: new Date(Date.now() + 1000).toISOString(), endedAt: new Date(Date.now() + 1001).toISOString(),
+    });
+    expect(supplemental.recorded).toBe(true);
+    entity = (await f.service.snapshot(tech)).state.entities[0]!;
+    expect(entity.status).toBe("TEST PASSED");
+    expect(entity.effectiveStatus).toBe("TEST PASSED");
+    expect(entity.runs[0]?.evidence?.source).toBe("Evaluate");
+    await command(f, user, { type: "action", id: draft.id, action: "request" });
+    expect((await f.service.snapshot(tech)).state.entities[0]!.status).toBe("SIGNOFF REQUESTED");
+  });
   it("does not automatically replay an uncertain remote write", async () => {
     const f = fixture(); let writes = 0;
     await command(f, user, { type: "create", draft });
@@ -258,6 +349,7 @@ describe("Cancel and Decommission lifecycle API", () => {
     await command(f, user, { type: "create", draft });
     await expect(command(f, tech, { type: "action", id: draft.id, action: "cancel" })).rejects.toThrow(/Control Unit User/);
     await expect(command(f, user, { type: "action", id: draft.id, action: "decommission" })).rejects.toThrow(/Control Unit Approver/);
+    await expect(command(f, { ...user, id: "other-user" }, { type: "action", id: draft.id, action: "cancel" })).rejects.toThrow(/original author/);
     const cancelled = await command(f, user, { type: "action", id: draft.id, action: "cancel", reason: "duplicate request" });
     expect(cancelled.state.entities.find(e => e.id === draft.id)?.status).toBe("CANCELED");
     expect(cancelled.state.audit.some(a => a.action === "cancel: duplicate request")).toBe(true);
@@ -309,4 +401,40 @@ describe("sign-off approver selection", () => {
     const snapshot = await f.service.snapshot(user);
     expect(snapshot.state.entities[0]!.approver).toBe("Control Unit Approver");
   });
+});
+
+it("verifies NeMo creation and current revision, protects against a switched connection and allows same-name recreation", async () => {
+  const f = fixture();
+  const id = draft.id;
+  const remote = Object.assign(f.remote, { sourceId: "test-nemo" });
+  const original = remote.request;
+  const deletes: string[] = [];
+  const policy = "mp-test-" + id + "-v1";
+  remote.request = async (path, method = "GET", body) => {
+    if (method === "DELETE") { deletes.push(path); return null; }
+    if (deletes.length && path === "/policies/" + policy + "/definition") {
+      const error = new DeploymentError("nemo", "nemo_http_404", "not found", [], 404);
+      error.upstream = { httpStatus: 404, contentType: "application/json", code: "not_found", message: "Policy definition " + policy + " was not found." };
+      throw error;
+    }
+    const data = await original(path, method, body);
+    return { ...data, id: data.definition?.metadata.id, published_version: null };
+  };
+  await command(f, user, { type: "create", draft });
+  await command(f, tech, { type: "action", id, action: "implement", provider: "NeMo",
+    config: { scannerType: "keyword", direction: "request", content: "secret", versionName: "v1", versionDescription: "" } });
+  const archived = await command(f, user, { type: "action", id, action: "cancel" });
+  expect(archived.state.entities[0]!.cleanup).toMatchObject({ nemo: 1, unverified: false });
+  expect(deletes).toEqual([]);
+  const purge = { type: "purge", ids: [id], deleteUpstream: true };
+  remote.sourceId = "another-nemo";
+  await expect(command(f, user, purge)).rejects.toThrow(/original NeMo/);
+  expect(deletes).toEqual([]);
+  remote.sourceId = "test-nemo";
+  const cleared = await command(f, user, purge);
+  expect(cleared.state.entities).toEqual([]);
+  expect(deletes).toEqual(["/policies/" + policy]);
+  await expect(command(f, user, { type: "create", draft })).rejects.toThrow(/ID/);
+  const recreated = await command(f, user, { type: "create", draft: { ...draft, id: "new-control" } });
+  expect(recreated.state.entities[0]).toMatchObject({ id: "new-control", name: draft.name });
 });

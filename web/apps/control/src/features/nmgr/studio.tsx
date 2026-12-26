@@ -1,4 +1,4 @@
-import { statusLabel } from "./status-label";
+import { catalogStatus, lifecycleStatusLabel, workspaceStatusLabel } from "./status-label";
 import { Check, Clock3, X } from "lucide-react";
 import {
   controlUnits,
@@ -94,6 +94,7 @@ export const filterFields = [
   },
 ];
 export function filterValue(item: Entity, key: string): string {
+  if (key === "status") return catalogStatus(item);
   if (key === "provider") return sourceLabel(item);
   if (key === "bu" || key === "agent") return item.attributes[key];
   if (key === "data")
@@ -121,11 +122,15 @@ export function CheckboxFilter({
   options,
   selected,
   onChange,
+  kind,
+  formatStatus = lifecycleStatusLabel,
 }: {
   label: string;
   options: string[];
   selected: string[];
   onChange: (values: string[]) => void;
+  kind?: "Guardrail" | "Profile" | undefined;
+  formatStatus?: typeof lifecycleStatusLabel;
 }) {
   return (
     <div
@@ -160,40 +165,36 @@ export function CheckboxFilter({
                 )
               }
             />
-            {label === "Status" ? statusLabel(value) : value}
+            {label === "Status" ? formatStatus(value, kind) : value}
           </label>
         ))}
       </div>
     </div>
   );
 }
-export function WorkflowSteps({ item, releaseProfile = false }: { item: Entity; releaseProfile?: boolean }) {
-  // V3 Profiles move through the same business evidence stages as Guardrails:
-  // Draft -> Evaluation ready -> Evaluation passed -> Sign-off requested -> Signed off.
-  // `releaseProfile` remains accepted for callers of the legacy mock renderer;
-  // activation after sign-off no longer adds a separate Profile step.
-  void releaseProfile;
+export function WorkflowSteps({ item, releaseProfile = false, evaluating = false, evaluationProvider }: { item: Entity; releaseProfile?: boolean; evaluating?: boolean; evaluationProvider?: string | undefined }) {
+  // V3 requires a separate release after Profile sign-off. V2 stops at sign-off.
   const profile = item.kind === "Profile";
-  const steps = profile
-    ? ["Draft", "Evaluation ready", "Evaluation passed", "Sign-off requested", "Signed off"]
-    : ["Draft", "Evaluation ready", "Evaluation passed", "Sign-off requested", "Signed off", "Deployed"];
-  const states = profile
-    ? ["DRAFT", "TEST READY", "TEST PASSED", "SIGNOFF REQUESTED", "SIGNED OFF"]
-    : studioStatuses.filter((s) => s !== "TEST FAILED");
-  const failed = item.status === "TEST FAILED";
-  const fullyComplete = profile && item.status === "DEPLOYED";
-  const current = failed ? 2 : fullyComplete ? steps.length - 1 : Math.max(0, states.indexOf(item.status));
+  const showRelease = !profile || releaseProfile;
+  const formatStatus = releaseProfile ? workspaceStatusLabel : lifecycleStatusLabel;
+  const steps = ["Draft", "Evaluation ready", evaluating ? "Evaluating" : formatStatus("TEST PASSED", item.kind), "Sign-off requested", "Signed off"];
+  if (showRelease) steps.push("Deployed");
+  const states = studioStatuses.filter(s => s !== "TEST FAILED" && (showRelease || s !== "DEPLOYED"));
+  const status = catalogStatus(item);
+  const failed = !evaluating && status === "TEST FAILED";
+  const fullyComplete = !showRelease && status === "DEPLOYED";
+  const current = failed || evaluating ? 2 : fullyComplete ? steps.length - 1 : Math.max(0, states.indexOf(status));
   return (
     <ol
       className="nm-steps"
-      style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }}
-      aria-label={`Workflow: ${statusLabel(item.status)}`}
+      style={releaseProfile ? undefined : { gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }}
+      aria-label={`Workflow: ${evaluating ? "Evaluating" : formatStatus(status, item.kind)}`}
     >
       {steps.map((label, i) => (
         <li
           key={label}
           aria-current={i === current && !fullyComplete ? "step" : undefined}
-          className={`${i < current || fullyComplete || (!profile && item.status === "DEPLOYED") ? "complete" : ""} ${i === current && !fullyComplete ? "current" : ""} ${i === current && failed ? "failed" : ""}`}
+          className={`${i < current || status === "DEPLOYED" ? "complete" : ""} ${i === current && !fullyComplete ? "current" : ""} ${i === current && failed ? "failed" : ""}`}
         >
           <span className="nm-step-node" aria-hidden="true">
             {i === current && failed ? (
@@ -206,6 +207,7 @@ export function WorkflowSteps({ item, releaseProfile = false }: { item: Entity; 
           </span>
           <span className="nm-step-label">
             {i === current && failed ? "Evaluation failed" : label}
+            {i === 2 && evaluating && evaluationProvider && <span className="block">{evaluationProvider}</span>}
           </span>
         </li>
       ))}

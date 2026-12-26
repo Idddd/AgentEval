@@ -59,7 +59,7 @@ it("opens User dashboard by default and switches entire workbenches", () => {
     target: { value: "User Admin" },
   });
   expect(screen.getByRole("button", { name: "Guardrail Signoff" })).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Configurate Guardrails" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Configure Guardrails" })).toBeNull();
   fireEvent.change(screen.getByLabelText("Workbench"), {
     target: { value: "IT Admin" },
   });
@@ -81,14 +81,31 @@ it("shows User test records in a drawer and requests approval from there", () =>
   ).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: /^Results for / }));
   expect(screen.getByRole("table", { name: "Benchmark Results" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Request Signoff" }).hasAttribute("disabled")).toBe(true);
+  fireEvent.click(screen.getByRole("radio", {name:"F5"}));
   fireEvent.click(screen.getByRole("button", { name: "Request Signoff" }));
   fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
   expect(screen.getByText(/signoff request submitted/)).toBeTruthy();
   expect(
     JSON.parse(localStorage.getItem("nmgr-v2-mock-state")!).entities.some(
-      (e: { status: string }) => e.status === "SIGNOFF REQUESTED",
+      (e: { status: string; provider: string }) => e.status === "SIGNOFF REQUESTED" && e.provider === "F5",
     ),
   ).toBe(true);
+});
+it("returns both unsuitable providers to a configurable draft with the review reason", () => {
+  const item = openDetail("User", "Guardrail", "TEST PASSED");
+  fireEvent.click(screen.getByRole("button", { name: "Review results" }));
+  fireEvent.click(screen.getByRole("radio", { name: "No suitable provider" }));
+  const submit = screen.getByRole("button", { name: "Return to Tech" });
+  expect(submit.hasAttribute("disabled")).toBe(true);
+  fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "Check output coverage" } });
+  fireEvent.click(submit);
+  const saved = JSON.parse(localStorage.getItem("nmgr-v2-mock-state")!);
+  const draft = saved.entities.find((x: { id: string }) => x.id === item.id);
+  expect(draft).toMatchObject({ status: "DRAFT", sourcePending: true });
+  expect(draft.runs[0].selectionFailure).toBe("Check output coverage");
+  expect(draft.provider).toBeUndefined();
+  expect(screen.getByText(/No suitable provider · Check output coverage/)).toBeTruthy();
 });
 it.each(["sidebar", "history", "workbench"])("clears page notifications after %s navigation", (navigation) => {
   const item = openDetail("User", "Profile", "DRAFT");
@@ -96,7 +113,7 @@ it.each(["sidebar", "history", "workbench"])("clears page notifications after %s
   fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
   expect(screen.getByText(/signoff request submitted/)).toBeTruthy();
   if (navigation === "sidebar") {
-    fireEvent.click(screen.getByRole("button", { name: "Configurate Guardrails" }));
+    fireEvent.click(screen.getByRole("button", { name: "Configure Guardrails" }));
   } else if (navigation === "workbench") {
     fireEvent.change(screen.getByLabelText("Workbench"), { target: { value: "User Admin" } });
   } else {

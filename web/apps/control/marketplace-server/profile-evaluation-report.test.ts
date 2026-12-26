@@ -37,6 +37,14 @@ describe("Profile evaluation report", () => {
     expect(report.interaction).toEqual({ multipleMatches: 1, conflictingActions: 0, coverageGaps: 1, falsePositives: 1 });
   });
 
+  it("distinguishes missing scores from zero accuracy and excludes runner errors", () => {
+    expect(buildProfileEvaluationReport({ results: [] }).metrics.accuracy).toBeNull();
+    const result = { caseId: "one", passed: false, expectedDecision: "block", actualDecision: "allow" };
+    expect(buildProfileEvaluationReport({ results: [result] }).metrics).toMatchObject({ accuracy: 0, precision: null, recall: 0, f1: 0 });
+    expect(buildProfileEvaluationReport({ results: [result, { ...result, caseId: "two", actualDecision: "error" }] }).metrics.accuracy).toBe(0);
+    expect(buildProfileEvaluationReport({ results: [{ ...result, actualDecision: "unknown" }] }).metrics.accuracy).toBeNull();
+  });
+
   it("keeps unavailable ratios null and omits unattributed breakdowns instead of inventing data", () => {
     const report = buildProfileEvaluationReport({
       results: [
@@ -46,7 +54,7 @@ describe("Profile evaluation report", () => {
       ],
       guardrails: [{ id: "g1", name: "One", policyId: "p1" }],
     });
-    expect(report.metrics).toEqual({ accuracy: 66.667, precision: null, recall: null, f1: null, falsePositiveRate: null, p95LatencyMs: 100 });
+    expect(report.metrics).toEqual({ accuracy: null, precision: null, recall: null, f1: null, falsePositiveRate: null, p95LatencyMs: 100 });
     expect(report.guardrailBreakdown).toEqual([]);
     expect(report.interaction).toEqual({ multipleMatches: 0, conflictingActions: 0, coverageGaps: 0, falsePositives: 0 });
   });

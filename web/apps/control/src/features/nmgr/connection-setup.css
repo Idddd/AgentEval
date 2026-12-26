@@ -17,6 +17,39 @@
   margin: 0;
   font-size: 12px;
 }
+.nm-connection-mode {
+  display: grid;
+  justify-items: start;
+  min-width: 0;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  font-size: 13px;
+}
+.nm-connection-mode legend {
+  padding: 0 4px;
+  font-weight: 600;
+}
+.nm-connection-mode-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+}
+.nm-connection-mode-choices label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  cursor: pointer;
+}
+.nm-connection-mode-choices input {
+  accent-color: var(--primary);
+}
+.nm-connection-mode p {
+  margin: 0;
+  font-size: 12px;
+}
 .nm-connection-login .nm-live-panel {
   gap: 12px;
 }

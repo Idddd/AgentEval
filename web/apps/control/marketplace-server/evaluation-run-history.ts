@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import type { NmgrPersistence } from "./nmgr";
 
 export type StoredRun = {
+  bindings?: import("./evaluation-snapshot").ReportSnapshot["bindings"];
+  benchmarks?: import("./evaluation-snapshot").Benchmark[];
   id: string;
   status: "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
   createdAt: string;
@@ -20,7 +22,7 @@ export class RunConflictError extends Error {}
 
 // These fields are for internal correlation. The report response carries the
 // actual decision from the workflow, not the run history cache.
-export function publicRun({ experimentId, endpoint, evidenceRecorded, ...run }: StoredRun) {
+export function publicRun({ bindings, benchmarks, experimentId, endpoint, evidenceRecorded, ...run }: StoredRun) {
   return run;
 }
 
@@ -28,9 +30,8 @@ const digest = (parts: string[]) => createHash("sha256").update(JSON.stringify(p
 
 export class EvaluationRunHistory {
   private readonly scope: string;
-  constructor(private readonly db: NmgrPersistence, workspace: string, guardrail: string, version: number, base: string, project: string, simulated = false) {
-    // Preserve existing live keys and keep simulated IDs out of real report lookups.
-    this.scope = digest([workspace, guardrail, String(version), base, project, ...(simulated ? ["mock"] : [])]);
+  constructor(private readonly db: NmgrPersistence, workspace: string, guardrail: string, version: number, base: string, project: string) {
+    this.scope = digest([workspace, guardrail, String(version), base, project]);
   }
   private get index() { return "eval-history:" + this.scope; }
   private key(id: string) { return "eval-run:" + digest([this.scope, id]); }

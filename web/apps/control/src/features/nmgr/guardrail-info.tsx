@@ -1,5 +1,6 @@
-import { locationLabel } from "./locations";
+import { attributeFacts, locationLabel } from "./locations";
 import { profilesUsingGuardrail, sourceLabel } from "./model";
+import { scannerDirection } from "./nemo-policy";
 import { ChevronRight } from "lucide-react";
 import type { Entity, State } from "./model";
 
@@ -7,14 +8,17 @@ export function GuardrailInfo({
   item,
   state,
   onProfile,
-  policyJson = false,
+  policyJson,
+  showConfiguration = true,
 }: {
   item: Entity;
   state: State;
   onProfile: (id: string) => void;
   policyJson?: boolean;
+  showConfiguration?: boolean;
 }) {
   const profiles = profilesUsingGuardrail(state, item.id);
+  const direction = scannerDirection(item.config, item.provider);
   const contentLabel = policyJson ? "NeMo Policy JSON" : item.config?.scannerType === "custom" ? "LLM prompt" : "Detection content";
   const emptyContent = policyJson ? "No Policy definition configured." : item.config?.scannerType === "custom" ? "No prompt configured." : "No detection content configured.";
   return (
@@ -35,6 +39,7 @@ export function GuardrailInfo({
               "Target regions",
               locationLabel(item.location),
             ],
+            ...attributeFacts(item.attributes),
             [
               "Last updated",
               new Date(item.updated).toLocaleString("en-GB", {
@@ -49,7 +54,7 @@ export function GuardrailInfo({
           ))}
         </dl>
       </section>
-      <section aria-label={contentLabel}>
+      {showConfiguration && <section aria-label={contentLabel}>
         <h3>{contentLabel}</h3>
         <p className="nm-prompt-content">
           {item.config?.content || emptyContent}
@@ -60,7 +65,7 @@ export function GuardrailInfo({
             <dt>Scanner</dt>
             <dd>
               {item.config
-                ? { custom: policyJson ? "Custom Policy (JSON)" : "GenAI", regex: "Regex", keyword: "Keywords" }[
+                ? { custom: policyJson === undefined ? "GenAI" : policyJson ? "Custom Policy (JSON)" : "Prompt", regex: "Regex", keyword: "Keywords" }[
                     item.config.scannerType
                   ]
                 : "Not specified"}
@@ -68,14 +73,16 @@ export function GuardrailInfo({
           </div>
           <div>
             <dt>Direction</dt>
-            <dd>{policyJson ? "Defined by Policy rule stages" : item.config?.direction ?? "Not specified"}</dd>
+            <dd>{policyJson && !direction ? "Defined by Policy rule stages"
+              : policyJson === undefined || !direction ? item.config?.direction ?? "Not specified"
+              : { request: "Input", response: "Output", both: "Input and output" }[direction]}</dd>
           </div>
           <div>
             <dt>Configuration version</dt>
             <dd title={item.config?.versionName}>v{item.version}.0</dd>
           </div>
         </dl>
-      </section>
+      </section>}
       <section aria-label="Used by Profiles">
         <div className="nm-info-section-head">
           <h3>Used by Profiles</h3>

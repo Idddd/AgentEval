@@ -1,5 +1,8 @@
+import { suppressedImports } from "./nmgr-trash";
+import { f5ProfileDeployed } from "../src/features/nmgr/status-label";
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { normalizeAttributes, normalizeLocation } from "../src/features/nmgr/locations";
 import type { Entity, F5CatalogInfo } from "../src/features/nmgr/model";
 import { isTerminalStatus } from "../src/features/nmgr/model";
 import { DeploymentError } from "./diagnostics";
@@ -8,7 +11,7 @@ import { logF5 } from "./f5-trace";
 import type { NmgrActor, NmgrBinding, NmgrDocument } from "./nmgr";
 
 const id = z.string().min(1).max(512);
-const row = z.object({ id, name: z.string().optional() }).loose();
+const row = z.object({ id, name: z.string().optional(), deploymentStatus: z.string().optional() }).loose();
 const version = z.object({ id, name: z.string(), published: z.boolean(), description: z.string().optional(), createdAt: z.string().optional(), direction: z.string().optional() });
 const scanner = z.object({ id, name: z.string(), description: z.string().optional(), direction: z.string().optional(),
   packageId: z.string().nullable().optional(), config: z.object({ type: z.string().optional() }).nullable().optional(), versionMeta: version });
@@ -184,6 +187,8 @@ export async function discoverF5(remote: F5Remote): Promise<Resource[]> {
         const wrapper = parse(z.object({ project: project.optional(), projectScanners: projectInventory.optional() }).loose(), payload, endpoint);
         const detail = wrapper.project ?? parse(project, payload, endpoint);
         if (detail.id !== task.id) throw invalid(endpoint, "Project identity mismatch");
+        if (typeof task.deploymentStatus === "string" && task.deploymentStatus !== detail.deploymentStatus)
+          delete detail.deploymentStatus;
         const candidates = [detail.name, task.name?.trim()].filter(value => value && value !== detail.id);
         const name = candidates.find(value => value && !/^mp-[0-9a-f-]{36}$/i.test(value)) ?? candidates[0];
         if (!name) throw invalid(endpoint, "Project name missing");
@@ -211,7 +216,7 @@ export async function discoverF5(remote: F5Remote): Promise<Resource[]> {
           info: { ...(detail.deploymentStatus !== undefined ? { deploymentStatus: detail.deploymentStatus } : {}),
             ...(detail.updatedAt && Number.isFinite(Date.parse(detail.updatedAt)) ? { modifiedAt: detail.updatedAt } : {}),
             versions: [], scannerBindings: detail.config.scanners, packageBindings: detail.config.packages },
-          binding: { f5: { sourceId: remote.sourceId, projectId: detail.id }, released: false } };
+          binding: { f5: { sourceId: remote.sourceId, projectId: detail.id, projectPurpose: "EXTERNAL" }, released: false } };
       }
     }
   }));
@@ -273,29 +278,42 @@ export function catalogFingerprint(doc: NmgrDocument, provider: "F5" | "NeMo") {
     bindings: Object.entries(doc.bindings).filter(([key]) => ids.has(key.split("@")[0]!)), jobs: Object.entries(doc.jobs).filter(([key]) => ids.has(key)) })).digest("hex");
 }
 export function mergeF5(doc: NmgrDocument, actor: NmgrActor, sourceId: string, resources: Resource[]) {
+  // F5 assigns IDs on creation. A concurrent refresh can see a new Scanner
+  // or Project before its ID is saved, even when NeMo is the primary provider.
+  // Reuse the normal import retry instead of guessing ownership by name.
+  const creating = (phase?: string) => phase === "f5-scanner-create" || phase === "f5-project-create";
+  const now = Date.now();
+  const activeCreation = Object.values(doc.providerReviews ?? {}).some(review =>
+    review.candidates?.some(c => c.provider === "F5" && c.source === sourceId &&
+      (c.lease?.until ?? 0) > now && creating(c.job.phase))) ||
+    doc.state.entities.some(e => {
+      const job = doc.jobs[e.id];
+      return e.sourceInstanceId === sourceId && job?.inflight && (job.leaseUntil ?? 0) > now && creating(job.phase);
+    });
+  if (activeCreation) throw new DeploymentError("f5", "f5_import_conflict",
+    "F5 is creating a resource. Refresh again after creation completes.", undefined, 409);
   const timestamp = new Date().toISOString(), seen = new Set<string>();
   const find = (kind: Entity["kind"], remoteId: string) => doc.state.entities.find(e => e.kind === kind && e.provider === "F5" && (!e.imported || e.unit === actor.unit) &&
     Object.entries(doc.bindings).some(([key, b]) => key.startsWith(`${e.id}@`) && b.f5?.sourceId === sourceId &&
       (kind === "Guardrail" ? b.f5.scannerId === remoteId : b.f5.projectId === remoteId)));
-  // A Scanner acceptance project belongs to the Guardrail, not a business Profile.
-  const checks = new Set(Object.entries(doc.bindings).flatMap(([key, binding]) =>
-    binding.f5?.sourceId === sourceId && binding.f5.projectId &&
-    doc.state.entities.some(e => e.kind === "Guardrail" && !e.imported && key.startsWith(e.id + "@"))
-      ? [binding.f5.projectId] : []));
-  for (const binding of Object.values(doc.bindings)) {
-    if (binding.f5?.sourceId === sourceId && binding.f5.evaluationProjectId) checks.add(binding.f5.evaluationProjectId);
-  }
+  const suppressed = suppressedImports(doc);
   for (const resource of resources) {
-    if (resource.kind === "Profile" && checks.has(resource.id)) continue;
+    if (suppressed.has(sourceId + ":" + resource.kind + ":" + resource.id)) continue;
     const existing = find(resource.kind, resource.id);
     if (existing && (!existing.imported || isTerminalStatus(existing.status))) continue;
     const localId = existing?.id ?? `f5-${createHash("sha256").update(`${sourceId}:${actor.unit}:${resource.kind}:${resource.id}`).digest("hex").slice(0, 24)}`;
     seen.add(localId);
-    const released = resource.kind === "Profile" ? resource.info.deploymentStatus?.toLowerCase() === "deployed"
+    if (resource.kind === "Profile" && existing?.imported?.available &&
+        !["live", "draft"].includes(resource.info.deploymentStatus?.trim().toLowerCase() ?? "")) {
+      // Neither missing status nor disagreeing reads prove a state change.
+      // Keep the last confirmed record, including its original check time.
+      continue;
+    }
+    const released = resource.kind === "Profile" ? f5ProfileDeployed(resource.info)
       : !resource.info.package && !!resource.binding.released;
     const entity: Entity = { id: localId, kind: resource.kind, name: resource.name, description: resource.description, provider: "F5", sourceInstanceId: sourceId, unit: actor.unit,
-      location: "ALL", custodian: "—", approver: "—", mandatory: false, status: released ? "DEPLOYED" : "DRAFT", version: 1, deployed: released ? 1 : null,
-      updated: timestamp, policies: [], refs: [], deployedRefs: [], attributes: { bu: "", agent: "", data: "" }, runs: [], mode: "Normal", threshold: 0,
+      location: normalizeLocation(existing?.location), custodian: "—", approver: "—", mandatory: false, status: released ? "DEPLOYED" : "DRAFT", version: 1, deployed: released ? 1 : null,
+      updated: timestamp, policies: [], refs: [], deployedRefs: [], attributes: normalizeAttributes(existing?.attributes), runs: [], mode: "Normal", threshold: 0,
       imported: { remoteId: resource.id, available: true, ...(released && resource.kind === "Guardrail" ? { publishedVersion: resource.info.currentVersionId! } : {}), bindable: resource.bindable, checkedAt: timestamp, policyBindings: [], f5: resource.info } };
     if (existing) Object.assign(existing, entity); else doc.state.entities.push(entity);
     doc.bindings[`${localId}@1`] = { ...resource.binding, released };
@@ -307,12 +325,16 @@ export function mergeF5(doc: NmgrDocument, actor: NmgrActor, sourceId: string, r
     }
   }
   for (const entity of doc.state.entities.filter(e => seen.has(e.id) && e.kind === "Profile")) {
-      // Package presence alone does not establish membership or activation.
-      const ids = entity.imported!.f5!.scannerBindings.filter(ref => ref.enabled !== false).map(ref => ref.id);
-      entity.refs = [...new Set(ids.flatMap(remoteId => {
-        const target = find("Guardrail", remoteId);
-        return target && target.unit === actor.unit && !isTerminalStatus(target.status) && target.imported?.available !== false ? [target.id] : [];
-      }))];
-      if (entity.deployed !== null) entity.deployedRefs = [...entity.refs];
+    // Show unknown references, but only explicitly enabled rules may be carried into a draft.
+    const refs = new Set<string>(), enabled = new Set<string>();
+    for (const ref of entity.imported!.f5!.scannerBindings) {
+      if (ref.enabled === false) continue;
+      const target = find("Guardrail", ref.id);
+      if (!target || target.unit !== actor.unit || isTerminalStatus(target.status) || target.imported?.available === false) continue;
+      refs.add(target.id);
+      if (ref.enabled === true) enabled.add(target.id);
+    }
+    entity.refs = [...refs];
+    entity.deployedRefs = entity.deployed === null ? [] : [...enabled];
   }
 }

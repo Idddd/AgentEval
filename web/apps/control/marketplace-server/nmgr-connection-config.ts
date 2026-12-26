@@ -16,7 +16,6 @@ export const connectionSettingsSchema = z
       .optional(),
     databaseTls: z.enum(["url", "true"]).optional(),
     evaluationTls: z.enum(["skip", "verify"]).optional(),
-    evaluationExecutionMode: z.enum(["real", "mock"]).optional(),
     f5Tls: z.enum(["skip", "verify"]).optional(),
     nemoTls: z.enum(["skip", "verify"]).optional(),
     caMode: z.enum(["system", "custom"]).optional(),
@@ -29,6 +28,52 @@ export const connectionSettingsSchema = z
   })
   .strict();
 export type ConnectionSettings = z.infer<typeof connectionSettingsSchema>;
+
+export const evaluationModeSchema = z.object({
+  evaluationMode: z.enum(["real", "mock"]),
+  connectionRevision: z.string().regex(/^[a-f0-9]{64}$/),
+}).strict();
+
+export function evaluationSwitchEnabled(env: NodeJS.ProcessEnv) {
+  return env.MARKETPLACE_EVALUATION_MOCK_AVAILABLE === "true";
+}
+
+export function isUatEvaluationMock(env: NodeJS.ProcessEnv): boolean {
+  return evaluationSwitchEnabled(env) && env.MARKETPLACE_EVALUATION_MODE === "mock";
+}
+
+// The mode always comes from Connections, never from the process environment.
+export function withEvaluationMode(env: NodeJS.ProcessEnv, mode: "mock" | "real") {
+  return evaluationDeployment({ ...env, MARKETPLACE_EVALUATION_MODE: evaluationSwitchEnabled(env) ? mode : "real" });
+}
+
+function reservedRunner(value?: string) {
+  if (!value) return false;
+  try {
+    const { hostname, port } = new URL(value);
+    return port === "18097" && (hostname === "[::1]" || /^localhost\.?$/.test(hostname) || /^127(?:\.\d+){3}$/.test(hostname));
+  } catch { return false; }
+}
+
+export function evaluationDeployment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (isUatEvaluationMock(env)) {
+    // Built-in evaluation needs neither a destination nor any external credentials.
+    const active = { ...env };
+    for (const key of Object.keys(active)) {
+      if (key.startsWith("MARKETPLACE_EVALUATION_") &&
+          key !== "MARKETPLACE_EVALUATION_MODE" && key !== "MARKETPLACE_EVALUATION_MOCK_AVAILABLE")
+        delete active[key];
+    }
+    return active;
+  }
+  // Reject stale loopback Runner addresses even when switching is disabled.
+  if (reservedRunner(env.MARKETPLACE_EVALUATION_URL)) {
+    const active: NodeJS.ProcessEnv = { ...env, MARKETPLACE_EVALUATION_OVERRIDE_INVALID: "true" };
+    delete active.MARKETPLACE_EVALUATION_URL;
+    return active;
+  }
+  return env;
+}
 
 export function connectionOrigin(request: Request, env: NodeJS.ProcessEnv) {
   const url = new URL(request.url),
@@ -76,7 +121,9 @@ export function connectionEnvironment(
       ["MARKETPLACE_V3_DEMO"],
     );
   const origin = connectionOrigin(request, env);
+  env = evaluationDeployment(env);
   if (mode === "false") return { ...env, MARKETPLACE_V3_DEMO: "false" };
+  const evaluationMock = isUatEvaluationMock(env);
   const effective: NodeJS.ProcessEnv = {
     ...env,
     MARKETPLACE_DATA_MODE: "live",
@@ -85,14 +132,17 @@ export function connectionEnvironment(
     MARKETPLACE_CRUD_ONLY: "false",
     MARKETPLACE_V2_LOCAL_ACCESS: "false",
     MARKETPLACE_NEMO_AUTH_MODE: "token",
-    MARKETPLACE_EVALUATION_TLS: overrides.evaluationTls || env.MARKETPLACE_EVALUATION_TLS || "skip",
-    MARKETPLACE_EVALUATION_EXECUTION_MODE: overrides.evaluationExecutionMode ?? "real",
+    MARKETPLACE_EVALUATION_TLS: (!evaluationMock && overrides.evaluationTls) || env.MARKETPLACE_EVALUATION_TLS || "skip",
     MARKETPLACE_F5_TLS: overrides.f5Tls || env.MARKETPLACE_F5_TLS || "skip",
     MARKETPLACE_NEMO_TLS: overrides.nemoTls || env.MARKETPLACE_NEMO_TLS || "skip",
   };
-  if (overrides.evaluationUrl) {
+  if (!evaluationMock && overrides.evaluationUrl) {
     try {
+      if (reservedRunner(overrides.evaluationUrl))
+        throw new DeploymentError("evaluation", "evaluation_mock_reserved",
+          "This local Runner address is retired. Configure the real Evaluation URL.", ["evaluationUrl"], 422);
       effective.MARKETPLACE_EVALUATION_URL = selectEvaluationUrl(overrides.evaluationUrl, env, origin);
+      delete effective.MARKETPLACE_EVALUATION_OVERRIDE_INVALID;
       if (evaluationPolicyStatus(env).manualSetup && !["localhost", "127.0.0.1", "[::1]"].includes(new URL(effective.MARKETPLACE_EVALUATION_URL).hostname))
         effective.MARKETPLACE_EVALUATION_MANUAL_TLS = "true";
     }

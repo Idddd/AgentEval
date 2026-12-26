@@ -1886,6 +1886,9 @@ html:has(#nmgr-content) {
 }
 .nm-guardrail-picker-card p,
 .nm-guardrail-picker-card details { margin: 0; }
+.nm-live .nm-guardrail-picker-card { min-height: 0; gap: 6px; overflow-wrap: anywhere; }
+.nm-live .nm-guardrail-picker-card .nm-check { margin: 0; }
+.nm-live .nm-guardrail-picker-card .nm-rule-upgrade { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 10px; font-size: .875rem; }
 .nm-guardrail-picker-list:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 
 /* Real workspaces use the same card, field and detail system as the mock. */
@@ -2062,6 +2065,8 @@ html:has(#nmgr-content) {
 }
 .nm-app .nm-test-records { table-layout: fixed; width: 100%; }
 .nm-app .nm-test-records > thead > tr > th:first-child { width: 70%; }
+.nm-app .nm-test-records .nm-badge.evaluating { background: #e8f2ff; color: #1554a2; }
+.nm-app .nm-test-records .nm-benchmark-run-label button { cursor: pointer; text-align: left; overflow-wrap: anywhere; }
 .nm-app .nm-test-records > tbody > tr > td:first-child { min-width: 0; overflow-wrap: anywhere; }
 .nm-benchmark-toggle {
   display: flex;
@@ -2140,3 +2145,14 @@ html:has(#nmgr-content) {
   margin-left: 6px;
 }
 .nm-review-results > .nm-evidence-error { margin: 0; padding: 12px 20px; color: var(--destructive); overflow-wrap: anywhere; }
+
+
+
+.nm-app .nm-evaluate-form, .nm-app .nm-evaluate-form fieldset { display: grid; gap: 20px; min-width: 0; }
+.nm-app .nm-evaluate-form label { display: grid; gap: 8px; min-width: 0; font-size: 14px; font-weight: 500; }
+.nm-app .nm-evaluate-form :is(select, textarea) { width: 100%; min-width: 0; padding: 10px 12px; border: 1px solid #d1d5db; border-radius: 7px; background: white; color: #272b33; font: inherit; font-weight: 400; }
+.nm-app .nm-evaluate-form textarea { min-height: 112px; resize: vertical; }
+.nm-app .nm-evaluate-form .nm-eval-file { justify-items: center; padding: 24px; background: #fafafa; border: 1px dashed #abb3bc; border-radius: 8px; cursor: pointer; overflow-wrap: anywhere; }
+.nm-app .nm-eval-file:focus-within { outline: 2px solid #cd2333; }
+.nm-app .nm-eval-file span { text-decoration: underline; text-underline-offset: 4px; }
+.nm-app .nm-evaluate-form .nm-muted { font-size: 14px; line-height: 1.5; }

@@ -81,8 +81,8 @@ function runMetric(run: RawRecord | undefined, camel: string, snake: string): nu
 
 /**
  * Builds the stored Profile report from the provider summary and its per-case
- * evidence. Rates are percentages (0–100); unavailable ratios stay null rather
- * than being fabricated from unrelated data.
+ * evidence. Accuracy and false positive rate are percentages. Other scores
+ * are ratios. A run's pass count cannot substitute for missing labels.
  */
 export function buildProfileEvaluationReport(input: {
   results: EvaluationCase[];
@@ -90,8 +90,9 @@ export function buildProfileEvaluationReport(input: {
   guardrails?: Guardrail[] | undefined;
 }): ProfileEvaluationReport {
   const { results, run } = input;
-  const judged = results.filter(result =>
-    !!result.expectedDecision && !!result.actualDecision && !isErrorDecision(result.actualDecision));
+  const scored = results.filter(row => row.status !== "ERROR" && !isErrorDecision(row.actualDecision));
+  const known = (value?: string) => isAllowDecision(value) || ["block", "unsafe", "intervene"].includes(value?.toLowerCase() ?? "");
+  const judged = scored.every(row => known(row.expectedDecision) && known(row.actualDecision)) ? scored : [];
   let truePositive = 0, falsePositive = 0, trueNegative = 0, falseNegative = 0;
   for (const result of judged) {
     const expectedBlocked = !isAllowDecision(result.expectedDecision);
@@ -103,16 +104,16 @@ export function buildProfileEvaluationReport(input: {
   }
   const precision = ratio(truePositive, truePositive + falsePositive);
   const recall = ratio(truePositive, truePositive + falseNegative);
-  const f1 = precision !== null && recall !== null ? (precision + recall > 0 ? 2 * precision * recall / (precision + recall) : 0) : null;
+  const f1 = ratio(2 * truePositive, 2 * truePositive + falsePositive + falseNegative);
   const providerAccuracy = runMetric(run, "complianceRate", "compliance_rate");
-  const passed = results.filter(result => result.passed).length;
-  const accuracy = providerAccuracy !== undefined ? providerAccuracy : percent(passed, results.length) ?? 0;
+  const accuracy = providerAccuracy !== undefined && providerAccuracy >= 0 && providerAccuracy <= 100
+    ? providerAccuracy : percent(truePositive + trueNegative, judged.length);
   const providerFalsePositiveRate = runMetric(run, "falsePositiveRate", "false_positive_rate");
   const computedFalsePositiveRate = percent(falsePositive, falsePositive + trueNegative);
   const latencies = results.flatMap(result => result.latencyMs !== undefined && result.latencyMs >= 0 ? [result.latencyMs] : []);
   const p95LatencyMs = runMetric(run, "p95LatencyMs", "p95_latency_ms") ?? p95(latencies);
   const metrics: ProfileEvaluationMetrics = {
-    accuracy: Math.round(accuracy * 1_000) / 1_000,
+    accuracy: accuracy === null ? null : Math.round(accuracy * 1_000) / 1_000,
     precision: precision === null ? null : Math.round(precision * 100_000) / 100_000,
     recall: recall === null ? null : Math.round(recall * 100_000) / 100_000,
     f1: f1 === null ? null : Math.round(f1 * 100_000) / 100_000,

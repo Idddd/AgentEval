@@ -13,7 +13,7 @@ function Value({ label, value }: { label: string; value: ConnectionValue }) {
     <span>{label}: {labels[value.status]}</span>
     <span className="nm-muted"> · {value.source}{value.path ? ` · ${value.path}` : ""}</span>
     {value.preview && <> · <code>{value.preview}</code></>}
-    {localPreview(value) && <span className="nm-badge" title="Loopback endpoint; the service may be a local mock.">Local/Mock</span>}
+    {localPreview(value) && <span className="nm-badge">Local</span>}
     {value.length !== undefined && <span className="nm-muted"> · {value.length} characters{value.trimmed ? " · surrounding whitespace trimmed" : ""}</span>}
     {value.code && <span className="nm-connection-value-error">{value.code}{value.code === "bearer_prefix" ? " · Remove the Bearer prefix." : value.code === "token_format" ? " · Use the plain token value, without JSON, quotes or whitespace." : ""}</span>}
   </div>;

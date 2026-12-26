@@ -60,7 +60,7 @@ export function F5CatalogDetails({ item, state, bindings, onOpen }: { item: Enti
       <thead><tr><th>Version</th><th>Version ID</th><th>Status</th><th>Created</th></tr></thead>
       <tbody>{info.versions.map(version => <tr key={version.id}>
         <td>{version.name}{version.id === info.currentVersionId && <small className="block nm-muted">Current</small>}</td>
-        <td>{version.id}</td><td>{version.published ? "Published" : "Draft"}</td>
+        <td>{version.id}</td><td>{!version.published ? "Draft" : info.currentVersionId && info.currentVersionId !== version.id ? "Historical" : "Deployed"}</td>
         <td>{version.createdAt ? new Date(version.createdAt).toLocaleString() : "—"}</td>
       </tr>)}</tbody>
     </table></div>

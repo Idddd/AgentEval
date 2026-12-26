@@ -53,12 +53,12 @@ it("loads independent evaluation refs only after opting in on loopback", async (
   expect(fetcher).toHaveBeenCalledWith("/api/marketplace-config", expect.anything());
 });
 
-it("shows the real entry and its mock link while real configuration is unavailable", async () => {
+it("keeps the demo link inside recovery when the V3 configuration is unavailable", async () => {
   vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("Runtime unavailable")));
   render(<NmgrApp />);
-  expect(screen.getByText("Real V3")).toBeTruthy();
-  expect(screen.getByRole("link", { name: "Open Mock V2" }).getAttribute("href")).toBe("/v2/guardrails");
   expect(await screen.findByRole("alert")).toBeTruthy();
+  expect(screen.queryByRole("navigation", { name: "Workspace mode" })).toBeNull();
+  expect(screen.getByRole("link", { name: "Open Mock workspace" }).getAttribute("href")).toBe("/v2/guardrails");
   expect(screen.queryByRole("heading", { name: "Guardrail Dashboard" })).toBeNull();
 });
 

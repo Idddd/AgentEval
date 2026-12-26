@@ -34,7 +34,7 @@ async function check(path, init = {}, status = 200) {
 await check("/api/health");
 const config = await check("/api/marketplace-config?workspace=v3");
 headers["X-Marketplace-Connection"] = config.connectionRevision;
-await check("/api/nmgr/connection");
+const connection = await check("/api/nmgr/connection");
 await check("/api/nmgr/ready");
 const inventory = await check("/api/endpoints");
 await check("/api/docs");
@@ -44,7 +44,15 @@ for (const kind of ["Guardrail", "Profile"]) {
   const resource = workspace.state.entities.find(entity => entity.kind === kind);
   if (resource) await check(`/api/nmgr/workspace?resource=${encodeURIComponent(resource.id)}`);
 }
-for (const target of ["nemoUrl", "nemoToken", "databaseUrl"]) await check("/api/nmgr/connection/test", { method: "POST", body: JSON.stringify({ target, settings: {} }) });
+// Strict deployments intentionally deny manual probes, even for Tech.
+// Check the exact denial so a different 403 cannot mask a broken integration.
+for (const target of ["nemoUrl", "nemoToken", "databaseUrl"]) {
+  const manual = connection.manualConfiguration;
+  const result = await check("/api/nmgr/connection/test",
+    { method: "POST", body: JSON.stringify({ target, settings: {} }) }, manual ? 200 : 403);
+  if (!manual && result.error?.code !== "manual_configuration_disabled")
+    throw new Error("Unexpected connection probe rejection in strict mode");
+}
 // Deliberately invalid discriminator fails validation before any workflow mutation.
 await check("/api/nmgr/commands", { method: "POST", body: JSON.stringify({ type: "schema-audit-invalid" }) }, 422);
 const prefix = "/api/nmgr/v1";

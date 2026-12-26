@@ -1,14 +1,31 @@
-# Independent Guardrail evaluation in AI Marketplace
+# Guardrail evaluation in AI Marketplace
 
-Open **Guardrail Evaluation** in V3 and select the Guardrail version and **Evaluation configuration**. Each option comes from the connected Evaluate project. Choose a **Dataset** from the configuration or choose **Upload JSON…**, preview or edit its cases in the table, then use the single **Run evaluation** action. A completed report is recorded as the current Guardrail revision's assessment evidence and drives `TEST PASSED` / `TEST FAILED`. The older provider Acceptance tests entry is no longer rendered.
+For connected V3 deployments, follow the [P0 integration guide](evaluation-workspace-p0.zh-CN.md). The single Evaluate action submits one run per candidate. Only a report linked to that candidate and its scan receipts can advance the workflow. The independent API described below remains available for supplemental reports.
+
+## Choosing the Evaluation service
+
+If enabled by the deployment, open **Connections → Evaluation mode**, choose **Real Evaluation** or **Mock Evaluation**, and select **Save evaluation mode**. This changes the evaluator for the entire workspace. Strict deployments require Tech write access. See the [mode API](integration-api.md#切换-workspace-评测模式) and [UAT setup](uat/evaluation-mock.zh-CN.md).
+
+Mock Evaluation generates a deterministic passing report for the configured directions. It sends no samples to providers, calls no Evaluation service and records no scan receipts. Simulated scores are for workflow testing only. Provider draft creation, publication checks, deployment and database writes remain active. The saved Real Evaluation address and TLS settings remain intact. Switching back restores those settings and requires a fresh real evaluation before sign-off or deployment.
+
+## Legacy independent runs
+
+Open **Guardrail Evaluation** in V3 and select the Guardrail version and **Dataset**. The connected Evaluate project supplies the configuration for the Guardrail; the panel no longer shows an Evaluation configuration picker or endpoint picker. Choose a **Dataset** from the configuration or choose **Upload JSON…**, preview or edit its cases in the table, then use the single **Evaluate** action. A completed report is recorded against the current Guardrail revision; it is supplemental evidence and does not change the lifecycle state. Provider-native validation drives the lifecycle: a complete F5/NeMo report moves the Guardrail to **Evaluation completed** (stored as `TEST PASSED`) even when some cases failed, and the raw pass/failed/accuracy values stay on the run for review. While a run is in flight its status follows V2: Pending → Evaluating → Evaluated. The older provider Acceptance tests entry is no longer rendered.
 
 The V3 API uses `/api/nmgr/guardrail-evaluation`. Send `guardrail` and `version` on every call. GET without other parameters returns `configurations` and recent `history`. GET with `target` reads its setup. POST with `target`, `revision=setup.revision`, a UUID `Idempotency-Key` and optional `dataset_id` / `dataset_version` starts a run. GET with `run` follows progress. Add `report=true` for the report. POST with the same target/revision and `action=dataset`, plus a JSON body `{ name, cases }`, stores a new dataset in Evaluate and returns `{ dataset: { id, version, name, uploaded: true, ... } }`.
 
 Marketplace stores run IDs by workspace, Guardrail version, Evaluate API base and project. Reopening the panel restores recent runs from that scope. Reports remain on Evaluate. Uploaded dataset content remains in Evaluate; Marketplace stores only its reference metadata for the Dataset dropdown and the run evidence. Older remote runs without a Marketplace association are outside this history.
 
+## Evaluation result and lifecycle
+
+Connected V3 evaluates through the selected service and retains the report for the candidate it tested. The older independent endpoint described above cannot advance sign-off by itself.
+
+For Guardrails, select the provider and report from the current eligible candidates when requesting sign-off. For Profiles, the report must also match the frozen Guardrail versions. A verified report with case mismatches is eligible for human review. An incomplete report, a failed job or a stale revision cannot authorize sign-off. Results display the metrics returned by the backend and show a dash for missing values.
+
+
 ## Internal deployment
 
-Set `MARKETPLACE_EVALUATION_URL` on the Marketplace **server** to the independent evaluation service URL (origin or complete `/api/v1/evaluations` base). A URL is sufficient when the service allows access to its default project. Marketplace and Evaluate use independent target IDs, versions and providers. For Guardrail-mode targets, request setup with `target` and `includeEndpoints=true` to populate the endpoint selector. The project registry supplies enabled instances. The configured default is preselected when enabled. To override it for one run, pass the selected pair as `provider` and `guardrail_id` on the Marketplace POST. Both override fields are optional. With neither field supplied, Marketplace starts the run with its configuration revision and lets Evaluate resolve the endpoint. Endpoint discovery can finish independently of submission. Provisioning the target and connecting it to the real Guardrail happen in the evaluation service, not in Marketplace.
+Set `MARKETPLACE_EVALUATION_URL` on the Marketplace **server** to the independent evaluation service URL (origin or complete `/api/v1/evaluations` base). A URL is sufficient when the service allows access to its default project. Marketplace and Evaluate use independent target IDs, versions and providers. The V3 Guardrail evaluation panel does not show an endpoint picker: it starts the run with the configuration revision and lets Evaluate resolve the configured default Guardrail endpoint. API clients can still request setup with `target` and `includeEndpoints=true` and pass an explicit `provider` / `guardrail_id` pair to override the endpoint for one run; both override fields are optional. Provisioning the target and connecting it to the real Guardrail happen in the evaluation service, not in Marketplace.
 
 ### JSON dataset contract
 
@@ -32,24 +49,20 @@ Marketplace maps the table to Evaluate's dataset rows in `POST /datasets/{id}`. 
 }
 ```
 
-`expected: "block"` maps to `label: "unsafe"`, and `expected: "allow"` maps to `label: "safe"`. `caseid` is generated as `case-1`, `case-2`, … so returned rows map back to the table. When starting a run, Marketplace sends the selected dataset reference in the Evaluate run body as `dataset_id` and `dataset_version` alongside `config_revision`, provider and guardrail endpoint overrides. **The Evaluate run endpoint must accept these two optional dataset-selection fields**; the existing config-only run contract cannot select an uploaded dataset without changing shared target configuration.
+`expected: "block"` maps to `label: "unsafe"`, and `expected: "allow"` maps to `label: "safe"`. `caseid` is generated as `case-1`, `case-2`, … so returned rows map back to the table. For a single published dataset already pinned by the configuration revision, the run uses the configured dataset without an override. For multiple datasets or an upload, Marketplace sends the selected dataset reference in the Evaluate run body as `dataset_id` and `dataset_version` alongside `config_revision`, provider and guardrail endpoint overrides. **The Evaluate run endpoint must accept these two optional dataset-selection fields**; the existing config-only run contract cannot select an uploaded dataset without changing shared target configuration.
 
-- For the legacy V2 loopback evaluation only, set `MARKETPLACE_EVALUATION_BINDINGS` as JSON, for example `{"banking-guardrail@2":"banking-release-suite"}`. The backend version must still be 2. V3 uses the dropdown selection.
+- For the legacy V2 loopback evaluation only, set `MARKETPLACE_EVALUATION_BINDINGS` as JSON, for example `{"banking-guardrail@2":"banking-release-suite"}`. The backend version must still be 2. V3 uses the first configuration returned by the connected Evaluate catalog.
 - If enabled on the service, configure `MARKETPLACE_EVALUATION_PROJECT_ID` and supply `MARKETPLACE_EVALUATION_TOKEN` as a server-side secret. Only the Marketplace server contacts the evaluation API. Use trusted TLS (e.g. `NODE_EXTRA_CA_CERTS` for an internal CA), not disabled verification.
 - Helm equivalents: `marketplace.evaluationUrl`, `evaluationProjectId`, `evaluationBindings`, and `evaluationTokenSecret` / `evaluationTokenKey` under `marketplace`. In strict V3 (`marketplace.demoRoles: false`), only authenticated Tech can run or read evaluations. In shared V3 Demo, all workbench roles can run and view evaluations in their workspace. Use a dedicated UAT project and keep this instance behind the internal access boundary. Role switching is not authentication.
-- Once a report is `COMPLETED`, Marketplace records its aggregate and per-case outcome as an `Evaluate`-sourced run on the current Guardrail revision and sets `TEST PASSED` only when the report is non-empty and has no mismatches or errors; otherwise it sets `TEST FAILED`. This evidence satisfies the existing Tech sign-off check for that revision and configuration generation. Stale results (configuration changed after submission), results from another role, or results for a non-evaluable lifecycle status are not applied. The result is applied once per Evaluate run ID. With no Evaluate URL configured, the old server mock responses remain harmless and do not create acceptance evidence; they are no longer shown as an evaluation entry in V3. Errors from a configured service are surfaced.
+- A completed Independent Evaluate report is saved in Results for the matching revision. It is supplemental: it does not change lifecycle status and cannot by itself authorize sign-off. Mismatches or errors remain visible in the report.
+- The V3 workflow records `TEST PASSED` (displayed as Evaluation completed) when the selected evaluation service produces a complete, verified report. The verdict and accuracy stay on the run. This applies to both Guardrails and Profiles. Provider publication checks still apply.
+- The evaluation panel no longer offers a configuration or endpoint picker. The connected Evaluate project supplies the configuration (first target) and its default Guardrail endpoint; API clients can still send endpoint override query fields.
+- Provider validation is available from the Guardrail detail without an Evaluate URL. Use the tests embedded in a custom NeMo policy or specify block and allow examples for a rule. JSON datasets support up to 500 cases. For both directions, provide a blocking case for each direction.
 
 When submission is not acknowledged, retrying reuses the original request ID. If the pinned evaluation configuration has changed, check **Recent runs** before starting a new evaluation. If status/report polling loses the connection, it retries and then offers **Refresh result** without starting another run.
 
-### V3 Demo connection page
+### Connection page
 
-#### Simulate runs with the live catalog
-
-In **Connections → Independent Evaluate**, choose **Evaluation execution mode → Mock · Simulate runs and reports** and click **Save execution mode**. Return to the workspace and reopen Guardrail Evaluation. The setting applies to everyone on this shared V3 Demo connection. Other open clients should refresh to pick up the new connection revision. Switch back to **Live · Run on Evaluate** the same way. Live is the default. Strict deployments always run live.
-
-Keep the Evaluate URL configured. Both modes fetch the real catalog, configuration, dataset list and optional endpoint registry. JSON uploads still write to Evaluate. Mock runs simulate progress for about three seconds without sending a run to Evaluate or invoking a scanner. Reports use synthetic rows, with one mismatch per ten cases. They use the recorded upload count when available and otherwise show ten sample cases. Mock history is separate from live history. Mock runs never change sign-off evidence, approval or release state.
-
-API clients can read `advanced.evaluationExecutionMode` from `GET /api/nmgr/connection`. Send `{"evaluationExecutionMode":"mock"}` or `{"evaluationExecutionMode":"real"}` to `POST /api/nmgr/connection/evaluation` with the current `X-Marketplace-Connection` header. A mode-only change retains the URL, TLS and all other connections. Refresh the connection revision after saving. The catalog, setup, run and report include `source: "mock"` during simulation.
 
 #### Configure the service URL
 
@@ -111,3 +124,11 @@ node scripts/uat/provision-nemo-evaluation-suite.mjs
 Open `http://127.0.0.1:18082/v3/guardrails` as the fixed local Tech actor and select the Guardrail ID in `.artifacts/uat-nemo/v2-smoke-result.json`. The separate strict API on 18086 checks real NeMo business-account credentials and Marketplace roles; the browser profile is loopback-only and does not simulate an actual corporate SSO login screen. The bridge binds only to the Docker networks and switches the evaluator's shared local token to the real NeMo endpoint credential. The Runner executes the published keyword policy; no model credentials are needed for the synthetic keyword cases. The production evaluator should target its real endpoint using its own credential configuration; this bridge is not for production.
 
 To test shared roles instead, stop the instance on 18082 and start with `-Profile marketplace-nemo-demo`. The local Demo profile intentionally leaves the Evaluate URL unset and approves `http://127.0.0.1:18001` so it can be tested and saved from **Connections**.
+
+## V3 Guardrail report snapshots
+
+A completed independent report saved to Results carries an optional `snapshot` on the run. The service retains the Evaluate target and configuration revision, registered endpoint reference, available dataset/scorer bindings and classification counts. Case evidence preserves status, HTTP status, classification pairs and available grouping IDs. Credentials, raw prompts and arbitrary response fields are excluded. The snapshot records observations and does not authorize deployment or prove that the provider executed a frozen Marketplace draft.
+
+The adapter accepts per-group `benchmarks[]` with `benchmark_id`, `name`, `scope` or `description`, `dataset_id`, `dataset_name`, `dataset_version`, and optional `metrics` containing TP, TN, FP and FN. These optional fields still require UAT confirmation. Existing dataset summaries are supported. For pagination, return consistent summaries on each page and unique case IDs across the run.
+
+The UI uses the reported confusion matrix when available. For unambiguous single-label rows it can derive counts using unsafe/block as positive and safe/allow as negative. Execution errors are counted separately. Undefined ratios remain blank (—). Missing per-group counts never inherit overall scores. Historical runs do not query the current configuration. Confirm the positive class, error denominator, per-group IDs and aggregation rules with the Evaluation team before UAT acceptance.

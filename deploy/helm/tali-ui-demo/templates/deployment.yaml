@@ -1,6 +1,9 @@
 {{- if not (has .Values.marketplace.dataMode (list "mock" "live" "auto")) }}
 {{- fail "marketplace.dataMode must be mock, live or auto" }}
 {{- end }}
+{{- if not (kindIs "bool" .Values.marketplace.evaluationMockAvailable) }}
+{{- fail "marketplace.evaluationMockAvailable must be a boolean" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -105,6 +108,10 @@ spec:
               value: {{ .Values.marketplace.publicOrigin | quote }}
             - name: MARKETPLACE_ALLOWED_BROWSER_ORIGINS
               value: {{ .Values.marketplace.allowedBrowserOrigins | default (list) | toJson | quote }}
+            {{- if .Values.marketplace.evaluationMockAvailable }}
+            - name: MARKETPLACE_EVALUATION_MOCK_AVAILABLE
+              value: "true"
+            {{- end }}
             {{- if or .Values.marketplace.evaluationUrl .Values.marketplace.evaluationAllowedUrls .Values.marketplace.evaluationTokenSecret .Values.marketplace.evaluationProjectId .Values.marketplace.evaluationBindings }}
             - name: MARKETPLACE_EVALUATION_URL
               value: {{ .Values.marketplace.evaluationUrl | quote }}
@@ -121,6 +128,17 @@ spec:
                   name: {{ .Values.marketplace.evaluationTokenSecret | quote }}
                   key: {{ .Values.marketplace.evaluationTokenKey | quote }}
             {{- end }}
+            {{- end }}
+            {{- if .Values.marketplace.evaluationScanTokenSecret }}
+            - name: MARKETPLACE_EVALUATION_SCAN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.marketplace.evaluationScanTokenSecret | quote }}
+                  key: {{ .Values.marketplace.evaluationScanTokenKey | quote }}
+            {{- end }}
+            {{- if .Values.marketplace.nemoDraftScanPath }}
+            - name: MARKETPLACE_NEMO_DRAFT_SCAN_PATH
+              value: {{ .Values.marketplace.nemoDraftScanPath | quote }}
             {{- end }}
             - name: MARKETPLACE_CRUD_ONLY
               value: {{ .Values.marketplace.crudOnly | quote }}

@@ -35,7 +35,6 @@ it.each(["User", "User Admin"] as const)("rejects a forged %s implementation/sou
 });
 it.each(["NeMo", "F5"] as const)("lets Tech assign %s during implementation and freezes the assignment", async provider => {
   const f = fixture(); await f.command(user, { type: "create", draft });
-  await expect(f.command(tech, { type: "action", id: draft.id, action: "implement", config })).rejects.toThrow(/Select.*source/i);
   const s = await f.command(tech, { type: "action", id: draft.id, action: "implement", provider, config });
   expect(s.state.entities[0]).toMatchObject({ sourcePending: false, provider, status: "TEST READY" });
   if (provider === "NeMo") expect(f.nemo.request).toHaveBeenCalled();
@@ -81,4 +80,17 @@ it("does not persist a source choice when implementation validation fails", asyn
   await expect(f.command(tech, { type: "action", id: draft.id, action: "implement", provider: "F5", config: { ...config, content: "" } })).rejects.toThrow();
   expect((await f.service.snapshot(user)).state.entities[0]).toMatchObject({ sourcePending: true, status: "DRAFT" });
   expect(f.nemo.request).not.toHaveBeenCalled(); expect(f.f5.request).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["keyword", "secret", true, ["NeMo", "F5"]],
+  ["regex", "secret.*", true, ["NeMo", "F5"]],
+  ["custom", "Check for secrets", true, ["F5"]],
+  ["keyword", "secret", false, ["NeMo"]],
+] as const)("routes %s (%s) automatically with F5 enabled=%s", async (scannerType, content, enabled, targets) => {
+  const f = fixture(enabled);
+  await f.command(user, { type: "create", draft });
+  const saved = await f.command(tech, { type: "action", id: draft.id, action: "implement", config: { ...config, scannerType, content } });
+  expect(saved.state.entities[0]?.evaluationProviders).toEqual(targets);
+  expect(f.f5.request).not.toHaveBeenCalled();
 });

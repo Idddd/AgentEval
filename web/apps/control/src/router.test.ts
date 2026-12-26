@@ -15,7 +15,17 @@ vi.mock("./routeTree.gen", () => {
   };
 });
 
-it.each(["v1", "v2", "v2-mock", "v3"])("opens existing routes under /%s and preserves the prefix on navigation", async (version) => {
+it("redirects legacy V1 bookmarks to V2 without losing the selected role or detail view", async () => {
+  const router = getRouter();
+  const path = "/guardrails?role=tech#Guardrail/tests/";
+  router.update({ context: router.options.context, history: createMemoryHistory({ initialEntries: ["/v1" + path] }) });
+  await router.load();
+  expect(router.state.statusCode).toBe(307);
+  expect(router.state.redirect?.headers.get("Location")).toBe("/v2" + path);
+  expect(router.buildLocation({ to: "/policies" }).publicHref).toBe("/v2/policies");
+});
+
+it.each(["v2", "v2-mock", "v3"])("opens existing routes under /%s and preserves the prefix on navigation", async (version) => {
   const router = getRouter();
   router.update({ context: router.options.context, history: createMemoryHistory({ initialEntries: [`/${version}/guardrails?role=tech#Guardrail/tests/`] }) });
   await router.load();

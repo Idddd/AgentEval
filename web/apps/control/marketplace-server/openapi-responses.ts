@@ -1,3 +1,6 @@
+import { fields, under, withFieldDocs } from "./openapi-field-annotations";
+import { benchmark, matrix, identity } from "./evaluation-snapshot";
+import { workflowActions } from "./nmgr-workflow";
 import { z } from "zod";
 import { unifiedConfigSchema } from "../src/features/business-demo/evaluation";
 import { profileRuntimeSchema } from "../src/features/business-demo/profile-runtime";
@@ -6,21 +9,52 @@ const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 const text = { type: "string" }, bool = { type: "boolean" }, integer = { type: "integer", minimum: 0 };
 const version = { type: "integer", minimum: 1 };
 const list = (items: unknown) => ({ type: "array", items });
+const resultUI = "View results → Benchmark results. The evaluation snapshot is retained for audit.";
+const counts = fields(resultUI, {
+  TP: "True positives.", TN: "True negatives.", FP: "False positives.", FN: "False negatives.", errors: "Execution errors excluded from classification scores.",
+});
+const refs = fields(resultUI, {
+  benchmark_id: "Benchmark identifier.", dataset_id: "Dataset identifier.", dataset_version: "Dataset revision at execution.",
+  label_mapping: "Pinned mapping from dataset labels to the scorer labels.",
+  scorer_id: "Scorer identifier.", scorer_version: "Scorer revision.", aspect_id: "Evaluation aspect identifier.", aspect_name: "Evaluation aspect name.",
+});
+const benchmarkDocs = { ...refs, ...under("metrics", counts), ...fields(resultUI, {
+  id: "Source identifier.", name: "Benchmark label.", scope: "What the benchmark assesses.", description: "Scope description.",
+  dataset_name: "Dataset label.", metrics: "Confusion matrix for this group only.", total: "Case count.", passed: "Passed cases.", failed: "Failed cases.", errors: "Execution errors.",
+}) };
+const snapshotDocs = { ...under("benchmarks", benchmarkDocs), ...under("datasets", benchmarkDocs),
+  ...under("bindings", refs), ...under("overall", counts), ...fields(resultUI, {
+    schemaVersion: "Report snapshot format.", targetId: "Evaluation target.", targetVersion: "Evaluation target revision.", configRevision: "Evaluate configuration revision.",
+    evaluator: "Evaluation system that generated the report.", candidateId: "Workspace task ID for the provider candidate evaluated in this run.",
+    evaluationMode: "Mode recorded for this run. Label simulated reports and scores as Mock Evaluation even after switching modes. They do not indicate measured rule performance. Older reports may omit the field.",
+    candidateDigest: "SHA-256 digest of the evaluated configuration and its provider bindings.", experimentId: "Experiment identifier from the Evaluation service.",
+    endpoint: "Execution endpoint reference.", "endpoint.provider": "Provider name.", "endpoint.id": "Registered instance ID.",
+    overall: "Run-wide classification counts.", benchmarks: "Per-benchmark observations.", datasets: "Dataset summaries.",
+    bindings: "Dataset, scorer and aspect references.", matched: "Matched cases.", mismatches: "Mismatched cases.", errors: "Execution errors.",
+  }) };
 const strings = list(text);
 const choice = (...values: string[]) => ({ type: "string", enum: values });
 const map = (values: unknown) => ({ type: "object", additionalProperties: values });
 const obj = (properties: Record<string, unknown>, required = Object.keys(properties), additionalProperties = false) => ({ type: "object", properties, required, additionalProperties });
 const generated = (schema: z.ZodType) => { const { $schema, ...value } = z.toJSONSchema(schema); return value; };
+const metricRatio = { type: ["number", "null"], minimum: 0, maximum: 1 };
+const scoreDocs = fields(resultUI, {
+  accuracy: "Correct decisions divided by scored cases.", precision: "True positives divided by predicted positives.",
+  recall: "True positives divided by expected positives.", f1: "Harmonic mean of precision and recall.",
+});
+const scoreRow = { ...obj({ accuracy: metricRatio, precision: metricRatio, recall: metricRatio, f1: metricRatio }), type: ["object", "null"] };
 const provider = choice("NeMo", "F5"), role = choice("User", "User Admin", "IT Admin");
 const evaluationSource = choice("NeMo", "F5", "Evaluate");
 const attributes = obj({ bu: text, agent: text, data: text });
 const importedRef = obj({ policyId: text, policyVersion: text, enabledRuleIds: strings, enabledRails: strings });
-const metadata = { name: text, description: text, policies: strings, refs: strings, unit: text, location: text, mandatory: bool, attributes,
+const metadata = { name: text, description: text, policies: strings, refs: strings, upgradeRefs: strings, unit: text, location: text, mandatory: bool, attributes,
   config: ref("UnifiedConfig"), provider, threshold: { type: "number" }, thresholdMetric: choice("Block Rate", "Pass Rate", "Error Rate"), thresholdWindow: { type: "number" } };
 const connectionProperties = {
   saved: bool,
+  evaluationMock: bool,
+  evaluationMockAvailable: bool, evaluationModeOnly: bool,
   configured: obj(Object.fromEntries(["nemoUrl", "nemoToken", "databaseUrl", "workspaceId", "caPem", "f5Url", "f5Token", "f5AdminIds", "evaluationUrl"].map(key => [key, bool]))),
-  advanced: obj({ evaluationExecutionMode: choice("real", "mock"), evaluationTls: choice("skip", "verify"), f5Tls: choice("skip", "verify"), nemoTls: choice("skip", "verify"), databaseTls: choice("true", "url"), caMode: choice("system", "custom", "deployment"), f5Mode: choice("enabled", "disabled") }),
+  advanced: obj({ evaluationTls: choice("skip", "verify"), f5Tls: choice("skip", "verify"), nemoTls: choice("skip", "verify"), databaseTls: choice("true", "url"), caMode: choice("system", "custom", "deployment"), f5Mode: choice("enabled", "disabled") }, ["evaluationTls", "f5Tls", "nemoTls", "databaseTls", "caMode", "f5Mode"]),
   connectionRevision: text, demoRoleSwitching: bool, manualConfiguration: bool, persistence: choice("persistent", "pod"),
 };
 
@@ -38,29 +72,47 @@ export const responseSchemas = {
       vendored: { anyOf: [bool, strings] },
       members: list(obj({ id: text, name: text, description: text, direction: text, type: text, version: text }, ["id", "name"])) }, ["scannerIds", "members"]) }, ["versions", "scannerBindings", "packageBindings"]),
   ImportedResource: obj({ remoteId: text, available: bool, publishedVersion: text, bindable: bool, checkedAt: text, policyBindings: list(importedRef), f5: ref("F5CatalogInfo") }, ["remoteId", "available", "checkedAt", "policyBindings"]),
-  EvaluationResult: obj({ caseId: text, passed: bool, actualDecision: text, expectedDecision: text, reason: text, policyId: text, name: text, phase: text, latencyMs: { type: "number", minimum: 0 }, matchedRuleIds: strings }, ["caseId", "passed"], true),
+  EvaluationResult: obj({ ...withFieldDocs(obj({ benchmark_id: text, dataset_id: text, dataset_version: integer, scorer_id: text, scorer_version: integer, aspect_id: text, aspect_name: text }, []), refs).properties,
+    status: { ...choice("PASS", "FAIL", "ERROR"), ...fields(resultUI, { status: "Original case outcome." }).status },
+    httpStatus: { type: ["integer", "null"], ...fields(resultUI, { httpStatus: "Upstream HTTP status." }).httpStatus },
+    classifications: { ...list(withFieldDocs(obj({ expected: { type: ["string", "null"] }, predicted: { type: ["string", "null"] } }, []), fields(resultUI, { expected: "Expected label.", predicted: "Observed label." }))), ...fields(resultUI, { classifications: "Preserved classification pairs." }).classifications },
+    caseId: text, input: text, passed: bool, actualDecision: text, expectedDecision: text, reason: text, policyId: text, name: text, phase: text, latencyMs: { type: "number", minimum: 0 }, matchedRuleIds: strings }, ["caseId", "passed"], true),
   EvaluationEvidence: obj({ source: evaluationSource, status: text, results: list(ref("EvaluationResult")), failureReason: { type: ["string", "null"] } }),
   ProfileEvaluationReport: obj({
-    metrics: obj({ accuracy: { type: "number" }, precision: { type: ["number", "null"] }, recall: { type: ["number", "null"] }, f1: { type: ["number", "null"] }, falsePositiveRate: { type: ["number", "null"] }, p95LatencyMs: { type: ["number", "null"] } }),
+    metrics: obj({ accuracy: { type: ["number", "null"] }, precision: { type: ["number", "null"] }, recall: { type: ["number", "null"] }, f1: { type: ["number", "null"] }, falsePositiveRate: { type: ["number", "null"] }, p95LatencyMs: { type: ["number", "null"] } }),
     guardrailBreakdown: list(obj({ guardrailId: text, name: text, total: integer, passed: integer, failed: integer, errors: integer })),
     interaction: obj({ multipleMatches: integer, conflictingActions: integer, coverageGaps: integer, falsePositives: integer }),
   }),
-  EvaluationRun: obj({ id: text, version, base: { type: ["integer", "null"], minimum: 1 }, dataset: text, datasetSource: choice("acceptance-suite", "custom"), passed: bool, start: text, end: text, cases: integer, tester: role, configurationRevision: integer, evidence: ref("EvaluationEvidence"), report: ref("ProfileEvaluationReport") }, ["id", "version", "base", "dataset", "passed", "start", "end", "cases"]),
+  EvaluationRun: obj({ selectedProvider: choice("NeMo", "F5"), selectionFailure: text, scores: withFieldDocs(obj({ overall: scoreRow, groups: list(scoreRow) }), {
+    ...fields(resultUI, { overall: "Overall classification metrics.", groups: "Metrics in benchmark or dataset order." }),
+    ...under("overall", scoreDocs), ...under("groups", scoreDocs),
+  }), snapshot: withFieldDocs(obj({
+    schemaVersion: { type: "integer", const: 1 }, targetId: text, targetVersion: version, configRevision: text,
+    evaluator: { type: "string", const: "Evaluate" }, evaluationMode: choice("mock", "real"), candidateId: { type: "string", format: "uuid" },
+    candidateDigest: { type: "string", pattern: "^[0-9a-f]{64}$" }, experimentId: text,
+    endpoint: obj({ provider: text, id: text }), overall: generated(matrix), benchmarks: list(generated(benchmark)), datasets: list(generated(benchmark)), bindings: list(generated(identity)), matched: integer, mismatches: integer, errors: integer }, ["schemaVersion", "targetId", "targetVersion", "configRevision", "benchmarks", "datasets", "bindings", "matched", "mismatches", "errors"]), snapshotDocs), id: text, version, base: { type: ["integer", "null"], minimum: 1 }, dataset: text, datasetSource: choice("acceptance-suite", "custom"), passed: bool, start: text, end: text, cases: integer, tester: role, configurationRevision: integer, evidence: ref("EvaluationEvidence"), report: ref("ProfileEvaluationReport") }, ["id", "version", "base", "dataset", "passed", "start", "end", "cases"]),
   Revision: obj(metadata, ["name", "description", "policies", "refs", "unit", "location", "mandatory", "attributes"]),
   Entity: obj({
     ...metadata, id: text, kind: choice("Guardrail", "Profile"), sourcePending: bool, sourceInstanceId: text,
+    availableActions: { ...list(choice(...workflowActions)), uniqueItems: true },
+    canDeleteDraft: bool, canManageTrash: bool, cleanup: obj({ nemo: integer, f5: integer, unverified: bool, partial: bool, busy: bool }), canReviewProviders: bool, evaluationCurrent: bool,
+    evaluationProviders: list(choice("NeMo", "F5")),
+    providerCandidates: list(withFieldDocs(obj({ provider: choice("NeMo", "F5"), runId: text }), fields(resultUI, {
+      provider: "Provider with a current evaluation.", runId: "Exact report to review for this provider.",
+    }))),
+    effectiveStatus: choice("DRAFT", "TEST READY", "TEST FAILED", "TEST PASSED", "SIGNOFF REQUESTED", "SIGNED OFF", "DEPLOYED", "CANCELED", "DECOMMISSIONED"),
     status: choice("DRAFT", "TEST READY", "TEST FAILED", "TEST PASSED", "SIGNOFF REQUESTED", "SIGNED OFF", "DEPLOYED", "CANCELED", "DECOMMISSIONED"),
     custodian: text, approver: text, version, deployed: { type: ["integer", "null"], minimum: 1 }, updated: text, deployedAt: text,
     deployedRefs: strings, runs: list(ref("EvaluationRun")), mode: choice("Normal", "Pass all", "Block all"),
     configurationRevision: integer, signedBy: text, revisions: map(ref("Revision")), imported: ref("ImportedResource"), runtime: ref("RuntimeCompatibility"),
-  }, ["id", "kind", "name", "description", "unit", "location", "custodian", "approver", "mandatory", "status", "version", "deployed", "updated", "policies", "refs", "deployedRefs", "attributes", "runs", "mode", "threshold"]),
+  }, ["id", "kind", "name", "description", "unit", "location", "custodian", "approver", "mandatory", "status", "availableActions", "version", "deployed", "updated", "policies", "refs", "deployedRefs", "attributes", "runs", "mode", "threshold"]),
   F5ScannerRef: obj({ packageId: text, id: text, version: text, direction: choice("request", "response", "both"), enabled: { const: true, type: "boolean" }, blocking: { const: true, type: "boolean" }, mode: { type: "string", const: "block" } }, ["id", "version", "direction", "enabled", "blocking", "mode"]),
-  F5Binding: obj({ evaluationProjectId: text, managedIds: strings, sourceId: text, scannerId: text, scannerName: text, versionId: text, projectId: text, packageId: text }, ["sourceId"]),
-  PolicyBinding: obj({ ...importedRef.properties, f5: ref("F5ScannerRef") }, importedRef.required),
+  F5Binding: obj({ projectPurpose: choice("EVALUATION", "DEPLOYMENT", "EXTERNAL"), evaluationProjectId: text, managedIds: strings, sourceId: text, scannerId: text, scannerName: text, versionId: text, projectId: text, packageId: text }, ["sourceId"]),
+  PolicyBinding: obj({ ...importedRef.properties, members: list(ref("F5ScannerRef")), f5: ref("F5ScannerRef") }, importedRef.required),
   Binding: obj({ draftSyncedAt: text, f5: ref("F5Binding"), policyId: text, revision: integer, publishedVersion: text, ruleIds: strings, rails: strings,
-    guardrailId: text, draftRevision: integer, version: text, publishedRefs: map(ref("PolicyBinding")), released: bool }, []),
+    guardrailId: text, draftRevision: integer, version: text, validationDigest: text, validatedRunId: text, evaluatedRefs: map(ref("PolicyBinding")), publishedRefs: map(ref("PolicyBinding")), released: bool }, []),
   Job: obj({ id: text, resourceId: text, evaluationId: text, actor: text, phase: text, status: choice("pending", "failed", "uncertain", "done"), started: text, purpose: choice("draft-sync", "profile-evaluation"),
-    traceId: text, expectedRevision: integer, inflight: bool, message: text, runId: text, dataset: text, canCorrect: bool, canResume: bool }, ["actor", "phase", "status", "started", "canResume"]),
+    traceId: text, expectedRevision: integer, inflight: bool, message: text, runId: text, dataset: text, provider, external: bool, canCorrect: bool, canResume: bool }, ["actor", "phase", "status", "started", "canResume"]),
   Workspace: obj({ revision: integer, actor: ref("Actor"), sources: list(provider), sourceErrors: map(obj({ code: text, component: choice("f5"), message: text, requestId: text, settings: strings, details: ref("ErrorDetails") }, ["code", "component", "message", "requestId", "settings"])), accessMode: choice("demo", "authenticated", "local"), approvers: strings,
     state: obj({ entities: list(ref("Entity")), audit: list(ref("AuditEntry")) }), jobs: map(ref("Job")), evaluationJobs: map(ref("ResourceJob")), acceptedEvaluation: text,
     upstreams: map(obj({ host: text, local: bool }, ["host", "local"])),
@@ -74,7 +126,7 @@ export const responseSchemas = {
       stage: choice("configuration", "destination", "network", "upstream", "response", "completed"), message: text,
       upstreamStatus: integer, contentType: text, networkCode: text,
     }, ["time", "action", "status", "durationMs", "requestId", "stage"])) }, Object.keys(connectionProperties)),
-  RuntimeStatus: obj({ ...connectionProperties, mode: { type: "string", const: "live" }, sharedDemo: bool, browserDemo: bool, sourceId: text, policyAuthoring: bool, crudOnly: bool, f5Mock: bool, marketplaceDb: bool, autoConnect: bool, independentEvaluation: bool, independentEvaluationMock: bool }),
+  RuntimeStatus: obj({ ...connectionProperties, mode: { type: "string", const: "live" }, sharedDemo: bool, browserDemo: bool, sourceId: text, policyAuthoring: bool, crudOnly: bool, f5Mock: bool, marketplaceDb: bool, autoConnect: bool, independentEvaluation: bool }),
   ProbeResult: obj({ ok: { type: "boolean", const: true }, target: choice("nemoUrl", "nemoToken", "databaseUrl", "f5Url", "f5Token", "evaluationUrl"), message: text, durationMs: integer, httpStatus: { type: "integer", minimum: 100, maximum: 599 } }, ["ok", "target", "message", "durationMs"]),
   Readiness: obj({ ready: { type: "boolean", const: true }, workspace: { type: "string", const: "v3" }, backend: { type: "string", const: "configured" }, checks: obj({ database: { type: "string", const: "reachable" }, nemo: { type: "string", const: "not_probed" }, f5: choice("not_probed", "not_configured", "configuration_error"), identity: { type: "string", const: "mapping_configured" } }) }),
   Health: obj({ ok: { type: "boolean", const: true }, service: { type: "string", const: "marketplace-ui" } }),

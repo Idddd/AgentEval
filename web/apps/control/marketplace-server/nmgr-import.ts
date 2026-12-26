@@ -1,5 +1,7 @@
+import { suppressedImports } from "./nmgr-trash";
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { normalizeAttributes, normalizeLocation } from "../src/features/nmgr/locations";
 import type { Entity } from "../src/features/nmgr/model";
 import type { NmgrActor, NmgrBinding, NmgrDocument, NmgrRemote } from "./nmgr";
 
@@ -55,7 +57,9 @@ export function mergeNemo(doc: NmgrDocument, actor: NmgrActor, resources: Discov
   const find = (kind: Entity["kind"], remoteId: string) => doc.state.entities.find(entity => entity.kind === kind && (entity.provider ?? "NeMo") === "NeMo" &&
     (!entity.imported || entity.unit === actor.unit) && Object.entries(doc.bindings).some(([key, binding]) => key.startsWith(`${entity.id}@`) && (kind === "Guardrail" ? binding.policyId : binding.guardrailId) === remoteId));
   const releasedByProfile = new Map<string, z.infer<typeof releasedReferences>>();
+  const suppressed = suppressedImports(doc);
   for (const resource of resources) {
+    if (suppressed.has("NeMo:" + resource.kind + ":" + resource.remoteId)) continue;
     const existing = find(resource.kind, resource.remoteId);
     // Managed resources keep their workflow and frozen release evidence.
     if (existing && (!existing.imported || existing.status === "DECOMMISSIONED")) continue;
@@ -63,8 +67,8 @@ export function mergeNemo(doc: NmgrDocument, actor: NmgrActor, resources: Discov
     seen.add(localId);
     if (resource.releasedRefs) releasedByProfile.set(localId, resource.releasedRefs);
     const entity: Entity = { id: localId, kind: resource.kind, name: resource.name, description: resource.description, provider: "NeMo", unit: actor.unit,
-      location: "ALL", custodian: "—", approver: "—", mandatory: false, status: resource.binding.released ? "DEPLOYED" : "DRAFT", version: 1, deployed: resource.binding.released ? 1 : null,
-      updated: timestamp, policies: [], refs: [], deployedRefs: [], attributes: { bu: "", agent: "", data: "" }, runs: [], mode: "Normal", threshold: 0,
+      location: normalizeLocation(existing?.location), custodian: "—", approver: "—", mandatory: false, status: resource.binding.released ? "DEPLOYED" : "DRAFT", version: 1, deployed: resource.binding.released ? 1 : null,
+      updated: timestamp, policies: [], refs: [], deployedRefs: [], attributes: normalizeAttributes(existing?.attributes), runs: [], mode: "Normal", threshold: 0,
       imported: { remoteId: resource.remoteId, available: true, ...(resource.binding.publishedVersion || resource.binding.version ? { publishedVersion: resource.binding.publishedVersion ?? resource.binding.version! } : {}), bindable: !!resource.binding.released && !!resource.binding.ruleIds?.length && !!resource.binding.rails?.length, checkedAt: timestamp, policyBindings: resource.policyBindings } };
     if (existing) Object.assign(existing, entity); else doc.state.entities.push(entity);
     doc.bindings[`${localId}@1`] = resource.binding;

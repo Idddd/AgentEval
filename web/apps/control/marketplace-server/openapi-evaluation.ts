@@ -9,7 +9,50 @@ const status = { type: "string", enum: ["RUNNING", "COMPLETED", "FAILED", "CANCE
 const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 const list = (items: object) => ({ type: "array", items });
 const obj = (properties: Record<string, object>, required = Object.keys(properties)) => ({ type: "object", properties, required, additionalProperties: false });
-const source = { type: "string", const: "mock", ...field("Execution and reports are simulated. A returned catalog and its datasets still come from Evaluate.", panel) };
+export const publishedEvaluationExample = {
+  dataset: "Customer protection", evaluation: { target: "customer-control", revision: "4770:6/4762:6", dataset_id: "ds-protection", dataset_version: 4 },
+};
+const runner = "Evaluation Runner only. Do not expose this service interface in the Workspace UI.";
+export const scanRequestDocs = fields(runner, {
+  evaluation_session_id: "Opaque Workspace session UUID received by Evaluation at launch. It is scoped to one active candidate and distinct from its public task ID.",
+  case_id: "Unique case ID in the active session. Preserve this ID in the report. A retry must use the same input and direction.",
+  input: "Sample text to evaluate in the specified direction.",
+  scanDirection: "Use request for input and response for output.",
+});
+export const scanResponseSchemas = {
+  EvaluationScanReceipt: withFieldDocs(obj({
+    id: { ...text, format: "uuid" }, result: obj({ outcome: { ...text, enum: ["cleared", "blocked", "redacted", "flagged"] } }),
+  }), fields(runner, {
+    id: "Receipt ID reused on an identical retry during this session.",
+    result: "Decision for this sample.", "result.outcome": "Observed scanner outcome. Evaluation is responsible for scoring.",
+  })),
+  EvaluationScanError: withFieldDocs(obj({ code: { ...text, enum: [
+    "unauthorized", "external_scan_disabled", "method_not_allowed", "input_too_large", "json_required", "invalid_sample",
+    "invalid_or_expired_session", "case_conflict", "session_closed",
+  ] } }), fields(runner, { code: "Request or session failure. Do not count failed requests as scan decisions." })),
+};
+export function evaluationScanOpenApi() {
+  const response = (description: string, schema: object) => ({ description, content: { "application/json": { schema } } });
+  const failure = (description: string) => response(description, { oneOf: [ref("EvaluationScanError"), ref("ErrorResponse")] });
+  return { post: {
+    tags: ["Evaluations"], operationId: "scanEvaluationSample", summary: "Scan one sample for a Workspace evaluation candidate",
+    description: "Server-to-server only. Workspace resolves the provider and revision from the active session. Never send provider identifiers, credentials or configuration in the body. A successful receipt is a decision for one sample and does not approve a revision.",
+    security: [{ evaluationScanToken: [] }],
+    requestBody: { required: true, content: { "application/json": { schema: ref("EvaluationScanRequest") } } },
+    responses: {
+      "200": response("Recorded decision or the receipt for an identical retry", ref("EvaluationScanReceipt")),
+      "401": failure("Missing or invalid Evaluation Runner credential"),
+      "403": failure("External scans are disabled in Mock Evaluation"),
+      "405": failure("POST required"),
+      "409": failure("Session expired or closed, candidate changed, or case ID reused with different input or direction"),
+      "413": failure("Request exceeds 500,000 bytes"),
+      "415": failure("Application JSON required"),
+      "422": failure("Invalid sample or unsupported direction"),
+      default: response("Workspace or provider failure", ref("ErrorResponse")),
+    },
+  } };
+}
+
 const dataset = obj({ id, name: text, version: count, uploaded: { type: "boolean" }, cases: count, createdAt: text }, ["id", "name", "version"]);
 const history = { id, status, createdAt: text, target: id, targetName: text, targetVersion: count, configRevision: revision,
   dataset, configurationRevision: count };
@@ -34,12 +77,11 @@ const historyDocs = fields(`${panel} Recent runs selector.`, {
 
 export const independentEvaluationSchemas = {
   IndependentEvaluationCatalog: withFieldDocs(obj({
-    source,
     configurations: list(obj({ id, name: text, version: count }, ["id", "name"])),
     history: list(obj(history, historyRequired)),
   }, ["configurations", "history"]), {
     ...fields(panel, {
-      configurations: "All configurations from the connected Evaluate project, across upstream pages. An empty array means none are available.",
+      configurations: "Configurations from the connected Evaluation project or the built-in catalog in Mock Evaluation. An empty array means none are available.",
       "configurations.id": "Send as target when loading or starting the selected configuration.",
       "configurations.name": "Display label in the Evaluation configuration dropdown.",
       "configurations.version": "Display the upstream target version when supplied.",
@@ -48,17 +90,16 @@ export const independentEvaluationSchemas = {
     ...under("history", historyDocs),
   }),
   IndependentEvaluationSetup: withFieldDocs(obj({
-    source,
     setup: obj({ revision, target: id, demo: { type: "boolean" }, endpoint: { anyOf: [id, { type: "null" }] },
       supportsEndpointSelection: { type: "boolean" }, endpoints: list(obj({ provider: text, id, name: text, isDefault: { type: "boolean" } })), endpointError: text,
       datasets: list(dataset) }, ["revision", "target", "demo", "endpoint", "datasets"]),
     history: list(obj(history, historyRequired)),
   }, ["setup", "history"]), {
     ...fields(panel, {
-      setup: "Published configuration metadata for the selected Guardrail business revision.",
+      setup: "Configuration metadata for the selected Guardrail or Profile revision.",
       "setup.revision": "Opaque Evaluate configuration revision. Supply it as the revision query when starting a run.",
       "setup.target": "Selected Evaluate configuration ID. Its version and provider may differ from the Marketplace Guardrail.",
-      "setup.demo": "Compatibility flag identifying the separate loopback evaluation flow. V3 returns false.",
+      "setup.demo": "V3 returns false for both modes. Use runtime.evaluationMock to detect Mock Evaluation.",
       "setup.endpoint": "Configured Guardrail endpoint ID, or null for a configuration without one.",
       "setup.supportsEndpointSelection": "The UI can load optional endpoint overrides after enabling Run.",
       "setup.endpoints": "Enabled Guardrail instances in this Evaluate project, when requested for a Guardrail-mode configuration.",
@@ -67,7 +108,7 @@ export const independentEvaluationSchemas = {
       "setup.endpoints.name": "Endpoint dropdown label.",
       "setup.endpoints.isDefault": "Preselect this endpoint on opening the configuration.",
       "setup.endpointError": "Optional registry lookup failed. Runs can still be submitted using Evaluate settings.",
-      "setup.datasets": "Published datasets and previously uploaded datasets displayed under Dataset.",
+      "setup.datasets": "In Real Evaluation display published and previously uploaded datasets. In Mock Evaluation use the built-in dataset for the configured direction.",
       "setup.datasets.id": "Stable Evaluate dataset identifier.",
       "setup.datasets.name": "Benchmark display name, falling back to the dataset ID.",
       "setup.datasets.version": "Published dataset version in the Dataset label.",
@@ -79,7 +120,6 @@ export const independentEvaluationSchemas = {
     ...under("history", historyDocs),
   }),
   IndependentEvaluationRun: withFieldDocs(obj({
-    source,
     run: obj({ ...history, phase: { type: ["string", "null"] }, completed: count, total: count }, ["id", "status", "createdAt", "completed", "total"]),
   }, ["run"]), {
     run: field("Current status snapshot for the selected or newly queued run.", `${panel} Status card and progress bar.`),
@@ -91,20 +131,19 @@ export const independentEvaluationSchemas = {
     }),
   }),
   IndependentEvaluationReport: withFieldDocs(obj({
-    source,
     report: obj({
       acceptance: obj({ recorded: { type: "boolean" }, reason: text }, ["recorded"]),
       status, total: count, offset: count, nextOffset: { type: ["integer", "null"], minimum: 0 },
       matched: count, mismatches: count, errors: count,
       rows: list(obj({
         id: text, status: { type: "string", enum: ["PASS", "FAIL", "ERROR"] }, httpStatus: { type: ["integer", "null"], minimum: 0 },
-        labels: list(obj({ expected: text, observed: text }, [])),
+        input: text, labels: list(obj({ expected: text, observed: text }, [])),
       }, ["id", "status", "labels"])),
     }, ["status", "total", "offset", "matched", "mismatches", "errors", "rows"]),
   }, ["report"]), fields(`${panel} Report summary and Evaluation case results table.`, {
     report: "Paged, redacted report for the selected independent evaluation run.",
-    "report.acceptance": "Marketplace evidence decision for a completed live report. Absent for simulations.",
-    "report.acceptance.recorded": "True when the workflow accepted the evidence, including failed test results. Check the Guardrail status for sign-off.",
+    "report.acceptance": "Marketplace evidence decision for a completed independent evaluation.",
+    "report.acceptance.recorded": "True if the independent report was stored. Sign-off still requires evidence from a provider candidate for the current revision.",
     "report.acceptance.reason": "Reason for non-acceptance, including configuration_changed, pending, inconsistent_report, superseded, run_conflict, role, missing or status.",
     "report.status": "Report state. RUNNING means results are still being prepared.",
     "report.total": "Total case rows in the report.",
@@ -114,6 +153,7 @@ export const independentEvaluationSchemas = {
     "report.mismatches": "Cases with a different guardrail decision, or failed cases across datasets for an ordinary evaluation.",
     "report.errors": "Cases that encountered an execution error.",
     "report.rows": "Case rows for the current page; up to 25.",
+    "report.rows.input": "Case input when supplied by Evaluation. Retained for report inspection.",
     "report.rows.id": "Case identifier for the Case column.",
     "report.rows.status": "PASS, FAIL or ERROR for the Result column.",
     "report.rows.httpStatus": "Optional HTTP status shown on an error case.",
@@ -142,7 +182,7 @@ export function independentEvaluationOpenApi(commonParameters: object[], errors:
     ({ name, in: location, required, schema, ...field(description, `${panel} ${ui}`) });
   const parameters = [
     ...commonParameters,
-    parameter("guardrail", id, "Marketplace Guardrail ID from the selected details page.", "Pass the active Guardrail record ID.", true),
+    parameter("guardrail", id, "Marketplace Guardrail or Profile ID from the selected details page.", "Pass the active record ID.", true),
     parameter("version", { type: "integer", minimum: 1, maximum: 1_000_000 }, "Marketplace business revision to evaluate.", "Pass the revision selected on the page.", true),
   ];
   const headers = {
@@ -159,12 +199,12 @@ export function independentEvaluationOpenApi(commonParameters: object[], errors:
     ["default", response("Structured evaluation or dependency failure.", errorSchema)],
   ]);
   const base = { tags: ["Evaluations"], security: [{}, { bearerAuth: [] }] };
-  const access = " This V3 endpoint is same-origin. Strict V3 requires the Tech role and a user Bearer token. Shared V3 role selection follows deployment settings. Reading a completed live report may record evidence for the matching Guardrail revision. Check report.acceptance and refresh the workflow before sign-off.";
+  const access = " This same-origin endpoint requires Tech (IT Admin). With role switching enabled, send X-Marketplace-Role: IT Admin. Otherwise the server resolves the caller's role. Independent reports may be recorded in history. For sign-off, submit dataset and evaluation through the Guardrail or Profile evaluations endpoint.";
   return {
     get: {
       ...base, operationId: "getIndependentEvaluation",
       summary: "Read evaluation setup, run status, or a report page",
-      description: "Without an active Evaluate URL, V3 serves labeled mock runs and reports. Configured service errors are returned to the caller. With only guardrail and version, a configured V3 service returns the full configuration dropdown and recent runs for this Guardrail version. Add target for its setup. With run, load the status of a run started from this Guardrail version. Add report=true to load one page of case results after the run finishes." + access,
+      description: "Pass the Guardrail or Profile ID as guardrail and its revision as version. Add target to read setup. Mock Evaluation supplies only the built-in catalog and setup. Select the dataset matching the configured direction and read results from the resource revision. Real Evaluation requires the configured service address and returns service errors to the caller. In Real mode use run for status and report=true for a page of finished results." + access,
       parameters: [
         ...parameters,
         parameter("target", id, "Selected Evaluate configuration ID. Omit to load the catalog. Mutually exclusive with run.", "Load the selected configuration."),
@@ -177,10 +217,10 @@ export function independentEvaluationOpenApi(commonParameters: object[], errors:
     },
     post: {
       ...base, operationId: "startIndependentEvaluation", summary: "Start the selected published evaluation suite",
-      description: "Start a run using the setup revision, optional dataset selection and a client UUID. Reuse both after an unconfirmed submission. With action=dataset, store the JSON body as a named dataset in Evaluate and return its reference; no run starts for that request." + access,
+      description: "Real Evaluation only. Start a run using the setup revision, optional dataset selection and a client UUID. Reuse both after an unconfirmed submission. With action=dataset, store the JSON body as a named dataset in Evaluate and return its reference; no run starts for that request. Mock Evaluation rejects these requests with 422. Use the Workspace evaluation action for built-in datasets." + access,
       parameters: [
         ...parameters,
-        parameter("target", id, "Required for a configured Evaluate service. Omit for the no-URL mock flow.", "Send the selected dropdown ID."),
+        parameter("target", id, "Required to load a configuration setup.", "Send the selected configuration ID."),
         parameter("provider", text, "Exact provider ID from setup.endpoints. Omit both endpoint fields to use Evaluate’s configured endpoint resolution.", "Selected endpoint provider."),
         parameter("guardrail_id", id, "Registered Evaluate instance ID from setup.endpoints. Requires provider and target.", "Selected endpoint for this run."),
         parameter("revision", revision, "Opaque setup.revision returned by GET. A change returns 409.", "Keep this value with the pending submission.", true),

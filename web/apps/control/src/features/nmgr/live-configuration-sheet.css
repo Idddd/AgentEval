@@ -1,0 +1,54 @@
+/* Only the editor body scrolls. Keep the actions visible when resizing the drawer. */
+.nm-live-config.nm-configuration {
+  display: flex;
+  flex-direction: column;
+  padding-top: 0;
+  border-top: 0;
+  gap: 0;
+  overflow-wrap: anywhere;
+}
+.nm-live-config .nm-config-editor {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  gap: 20px;
+  min-height: 0;
+  padding: 20px 24px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.nm-live-config .nm-config-scope {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+}
+.nm-live-config .nm-config-scope > div { display: flex; gap: 6px; }
+.nm-live-config dt { color: var(--muted-foreground); }
+.nm-live-config dd { min-width: 0; font-weight: 500; }
+.nm-live-config label { min-width: 0; font-size: 14px; }
+.nm-live-config .nm-config-editor[data-expanded="false"] > fieldset {
+  display: grid;
+  gap: 16px;
+  margin: 0;
+}
+.nm-live-config .nm-config-editor > fieldset > * { margin-block: 0; }
+.nm-live-config .nm-config-editor[data-scanner="regex"] textarea {
+  field-sizing: fixed;
+  min-height: 9rem;
+  padding: 12px;
+  font-family: var(--font-mono, monospace);
+  font-weight: 400;
+  line-height: 1.6;
+}
+.nm-live-config .nm-config-editor[data-scanner="regex"] > p { margin-top: -12px; }
+@container editor (min-width: 480px) {
+  .nm-live-config .nm-config-editor[data-expanded="false"] > fieldset:has(> label + label > select) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .nm-live-config .nm-config-editor > fieldset > :not(label:has(select)) { grid-column: 1 / -1; }
+}
+@container editor (max-width: 479px) {
+  .nm-live-config .nm-config-editor, .nm-live-config footer { padding-inline: 16px; }
+  .nm-live-config header { padding-inline-start: 16px; }
+  .nm-live-config footer p { flex-basis: 100%; }
+}

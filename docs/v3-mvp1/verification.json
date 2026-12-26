@@ -1,0 +1,321 @@
+{
+  "date": "2026-12-26",
+  "scope": "Local browser, disposable PostgreSQL, local HTTP emulators. No UAT credentials or production traffic.",
+  "testSuite": {
+    "control": 1851,
+    "separatePostgreSQL": 9
+  },
+  "browser": {
+    "assertionsPerRound": [
+      255,
+      255
+    ],
+    "stableAcrossTwoRounds": true,
+    "simulatedReportsPerRound": 10,
+    "simulatedCasesPerRound": 30,
+    "matrix": [
+      {
+        "id": "prompt",
+        "configuration": {
+          "type": "custom",
+          "direction": "both",
+          "providers": [
+            "F5"
+          ]
+        },
+        "details": "Guardrail provider\nF5\nScanner\nPrompt\nDirection\nInput and output\nConfiguration version\nv1.0",
+        "drawer": "Evaluate Guardrail\n\nQA Customer Secret prompt · F5 · v1\n\nNeMo · Not supported — LLM prompt is only supported by F5 in this workspace.\n\nMock evaluation · Input and output\n\nThis run prepares provider drafts and simulates a passing report without scanning samples.\n\nEvaluate\nClose",
+        "statuses": [
+          "DRAFT",
+          "TEST READY",
+          "TEST PASSED",
+          "SIGNOFF REQUESTED",
+          "SIGNED OFF",
+          "DEPLOYED"
+        ],
+        "reports": [
+          {
+            "source": "F5",
+            "mode": "mock",
+            "cases": 4,
+            "passed": true,
+            "accuracy": 1
+          }
+        ],
+        "approval": "F5 Mock Evaluation Input and output Selected for sign-off",
+        "deployed": "F5",
+        "scans": {
+          "nemo": 0,
+          "f5": 0,
+          "peer": 0
+        }
+      },
+      {
+        "id": "policy",
+        "configuration": {
+          "type": "custom",
+          "direction": "request",
+          "providers": [
+            "NeMo"
+          ]
+        },
+        "details": "Guardrail provider\nNeMo\nScanner\nCustom Policy (JSON)\nDirection\nInput\nConfiguration version\nv1.0",
+        "drawer": "Evaluate Guardrail\n\nQA Customer Secret policy · NeMo · v1\n\nF5 · Not supported — Custom Policy (JSON) is only supported by NeMo in this workspace.\n\nMock evaluation · Input\n\nThis run prepares provider drafts and simulates a passing report without scanning samples.\n\nEvaluate\nClose",
+        "statuses": [
+          "DRAFT",
+          "TEST READY",
+          "TEST PASSED",
+          "SIGNOFF REQUESTED",
+          "SIGNED OFF",
+          "DEPLOYED"
+        ],
+        "reports": [
+          {
+            "source": "NeMo",
+            "mode": "mock",
+            "cases": 2,
+            "passed": true,
+            "accuracy": 1
+          }
+        ],
+        "approval": "NeMo Mock Evaluation Input Selected for sign-off",
+        "deployed": "NeMo",
+        "scans": {
+          "nemo": 0,
+          "f5": 0,
+          "peer": 0
+        }
+      },
+      {
+        "id": "regex",
+        "configuration": {
+          "type": "regex",
+          "direction": "response",
+          "providers": [
+            "NeMo",
+            "F5"
+          ]
+        },
+        "details": "Guardrail provider\nNeMo / F5\nScanner\nRegex\nDirection\nOutput\nConfiguration version\nv1.0",
+        "drawer": "Evaluate Guardrail\n\nQA Customer Secret regex · NeMo / F5 · v1\n\nMock evaluation · Output\n\nThis run prepares provider drafts and simulates a passing report without scanning samples.\n\nEvaluate\nClose",
+        "statuses": [
+          "DRAFT",
+          "TEST READY",
+          "TEST PASSED",
+          "SIGNOFF REQUESTED",
+          "SIGNED OFF",
+          "DEPLOYED"
+        ],
+        "reports": [
+          {
+            "source": "F5",
+            "mode": "mock",
+            "cases": 2,
+            "passed": true,
+            "accuracy": 1
+          },
+          {
+            "source": "NeMo",
+            "mode": "mock",
+            "cases": 2,
+            "passed": true,
+            "accuracy": 1
+          }
+        ],
+        "approval": "F5 Mock Evaluation Output Selected for sign-off",
+        "deployed": "F5",
+        "scans": {
+          "nemo": 0,
+          "f5": 0,
+          "peer": 0
+        }
+      },
+      {
+        "id": "keyword",
+        "configuration": {
+          "type": "keyword",
+          "direction": "both",
+          "providers": [
+            "NeMo",
+            "F5"
+          ]
+        },
+        "details": "Guardrail provider\nNeMo / F5\nScanner\nKeywords\nDirection\nInput and output\nConfiguration version\nv1.0",
+        "drawer": "Evaluate Guardrail\n\nQA Customer Secret keyword · NeMo / F5 · v1\n\nMock evaluation · Input and output\n\nThis run prepares provider drafts and simulates a passing report without scanning samples.\n\nEvaluate\nClose",
+        "statuses": [
+          "DRAFT",
+          "TEST READY",
+          "TEST PASSED",
+          "SIGNOFF REQUESTED",
+          "SIGNED OFF",
+          "DEPLOYED"
+        ],
+        "reports": [
+          {
+            "source": "F5",
+            "mode": "mock",
+            "cases": 4,
+            "passed": true,
+            "accuracy": 1
+          },
+          {
+            "source": "NeMo",
+            "mode": "mock",
+            "cases": 4,
+            "passed": true,
+            "accuracy": 1
+          }
+        ],
+        "approval": "NeMo Mock Evaluation Input and output Selected for sign-off",
+        "deployed": "NeMo",
+        "scans": {
+          "nemo": 0,
+          "f5": 0,
+          "peer": 0
+        }
+      },
+      {
+        "id": "keywordIn",
+        "configuration": {
+          "type": "keyword",
+          "direction": "request",
+          "providers": [
+            "NeMo",
+            "F5"
+          ]
+        },
+        "details": "Guardrail provider\nNeMo / F5\nScanner\nKeywords\nDirection\nInput\nConfiguration version\nv1.0",
+        "drawer": "Evaluate Guardrail\n\nQA Customer Secret keywordIn · NeMo / F5 · v1\n\nMock evaluation · Input\n\nThis run prepares provider drafts and simulates a passing report without scanning samples.\n\nEvaluate\nClose",
+        "statuses": [
+          "DRAFT",
+          "TEST READY",
+          "TEST PASSED",
+          "SIGNOFF REQUESTED",
+          "SIGNED OFF",
+          "DEPLOYED"
+        ],
+        "reports": [
+          {
+            "source": "F5",
+            "mode": "mock",
+            "cases": 2,
+            "passed": true,
+            "accuracy": 1
+          },
+          {
+            "source": "NeMo",
+            "mode": "mock",
+            "cases": 2,
+            "passed": true,
+            "accuracy": 1
+          }
+        ],
+        "approval": "F5 Mock Evaluation Input Selected for sign-off",
+        "deployed": "F5",
+        "scans": {
+          "nemo": 0,
+          "f5": 0,
+          "peer": 0
+        }
+      },
+      {
+        "id": "regexBoth",
+        "configuration": {
+          "type": "regex",
+          "direction": "both",
+          "providers": [
+            "NeMo",
+            "F5"
+          ]
+        },
+        "details": "Guardrail provider\nNeMo / F5\nScanner\nRegex\nDirection\nInput and output\nConfiguration version\nv1.0",
+        "drawer": "Evaluate Guardrail\n\nQA Customer Secret regexBoth · NeMo / F5 · v1\n\nMock evaluation · Input and output\n\nThis run prepares provider drafts and simulates a passing report without scanning samples.\n\nEvaluate\nClose",
+        "statuses": [
+          "DRAFT",
+          "TEST READY",
+          "TEST PASSED",
+          "SIGNOFF REQUESTED",
+          "SIGNED OFF",
+          "DEPLOYED"
+        ],
+        "reports": [
+          {
+            "source": "F5",
+            "mode": "mock",
+            "cases": 4,
+            "passed": true,
+            "accuracy": 1
+          },
+          {
+            "source": "NeMo",
+            "mode": "mock",
+            "cases": 4,
+            "passed": true,
+            "accuracy": 1
+          }
+        ],
+        "approval": "NeMo Mock Evaluation Input and output Selected for sign-off",
+        "deployed": "NeMo",
+        "scans": {
+          "nemo": 0,
+          "f5": 0,
+          "peer": 0
+        }
+      }
+    ]
+  },
+  "realAdapterWithLocalPeer": {
+    "jsonPreviewRequests": 0,
+    "datasetsCreated": 1,
+    "version": 1,
+    "runsSharingDataset": 2,
+    "callbacks": 8,
+    "profile": [
+      {
+        "msg": "Profile completed",
+        "status": "TEST PASSED",
+        "effective": "TEST PASSED",
+        "evidence": true,
+        "actions": [],
+        "passed": false,
+        "matched": 3,
+        "mismatches": 1,
+        "errors": 0
+      },
+      {
+        "msg": "verified SIGNOFF REQUESTED",
+        "status": "SIGNOFF REQUESTED",
+        "effective": "SIGNOFF REQUESTED",
+        "evidence": true,
+        "actions": [],
+        "passed": false,
+        "matched": 3,
+        "mismatches": 1,
+        "errors": 0
+      },
+      {
+        "msg": "verified SIGNED OFF",
+        "status": "SIGNED OFF",
+        "effective": "SIGNED OFF",
+        "evidence": true,
+        "actions": [
+          "deploy"
+        ],
+        "passed": false,
+        "matched": 3,
+        "mismatches": 1,
+        "errors": 0
+      },
+      {
+        "msg": "verified DEPLOYED",
+        "status": "DEPLOYED",
+        "effective": "DEPLOYED",
+        "actions": [],
+        "passed": false,
+        "matched": 3,
+        "mismatches": 1,
+        "errors": 0
+      }
+    ]
+  }
+}

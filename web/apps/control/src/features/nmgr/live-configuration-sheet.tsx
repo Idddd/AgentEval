@@ -4,10 +4,12 @@ import { Button } from "@/components/ui/button";
 import { Sheet, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { configError, emptyConfig, type UnifiedConfig } from "../business-demo/evaluation";
 import { UnifiedConfigForm } from "../business-demo/unified-config-form";
+import { locationLabel } from "./locations";
 import type { Entity } from "./model";
-import { nemoPolicyError, NEMO_POLICY_SAMPLE } from "./nemo-policy";
+import { nemoPolicyError, NEMO_POLICY_SAMPLE, scannerDirection } from "./nemo-policy";
 import { ResizableSheetContent } from "./resizable-sheet";
-import { statusLabel } from "./status-label";
+import { lifecycleStatusLabel } from "./status-label";
+import "./live-configuration-sheet.css";
 
 type Provider = "NeMo" | "F5";
 
@@ -18,21 +20,24 @@ export function LiveConfigurationSheet({ item, sources, rejection, stale, busy, 
   stale: boolean;
   busy: boolean;
   onClose: () => void;
-  onSave: (provider: Provider, config: UnifiedConfig, onError: (message: string) => void) => Promise<void>;
+  onSave: (config: UnifiedConfig, onError: (message: string) => void) => Promise<void>;
 }) {
-  const initialSource = item.sourcePending ? sources.includes("NeMo") ? "NeMo" : sources[0] ?? "NeMo" : item.provider ?? "NeMo";
-  const initialConfig = item.config ?? emptyConfig();
-  const [provider, setProvider] = useState<Provider>(initialSource);
+  const initialConfig = { ...(item.config ?? emptyConfig()), versionName: "v" + item.version };
+  const formats = item.sourcePending || item.evaluationProviders ? sources : [item.provider ?? "NeMo"];
+  const bothFormats = formats.includes("NeMo") && formats.includes("F5");
+  const [policy, setPolicy] = useState(!formats.includes("F5") || (bothFormats && initialConfig.content.trimStart().startsWith("{")));
   const [config, setConfig] = useState(initialConfig);
   const [expanded, setExpanded] = useState(false);
   const [confirmClose, setConfirmClose] = useState(false);
   const [error, setError] = useState("");
-  const dirty = provider !== initialSource || (Object.keys(initialConfig) as (keyof UnifiedConfig)[]).some(key => config[key] !== initialConfig[key]);
-  const json = provider === "NeMo" && config.scannerType === "custom";
-  const versionError = !config.versionName.trim() ? "Enter a version name." :
-    provider === "F5" && !/^[a-zA-Z0-9_-]{1,100}$/.test(config.versionName) ? "F5 version names allow 1–100 letters, numbers, underscores or hyphens." : "";
-  const contentError = json ? nemoPolicyError(config.content) :
-    versionError ? null : configError(config, provider === "F5" ? "python" : "javascript");
+  const dirty = (Object.keys(initialConfig) as (keyof UnifiedConfig)[]).some(key => config[key] !== initialConfig[key]);
+  const json = policy && config.scannerType === "custom";
+  const direction = json ? scannerDirection(config, "NeMo") : config.direction;
+  const evaluationFor = config.scannerType === "custom" ? (json ? "NeMo" : "F5") : formats.join(" and ");
+  const contentError = json ? nemoPolicyError(config.content) ?? (!direction ? "Specify input or output in the Policy rule stages." : null) :
+    bothFormats && config.scannerType === "custom" && config.content.trimStart().startsWith("{")
+      ? "Choose Custom Policy (JSON) to enter a policy."
+      : configError(config, "python");
   const [summary, ...details] = (error || rejection || "").split("\n");
   function close() {
     if (busy) return;
@@ -45,7 +50,7 @@ export function LiveConfigurationSheet({ item, sources, rejection, stale, busy, 
   }
   return <Sheet open onOpenChange={open => { if (!open) close(); }}>
     <ResizableSheetContent
-      className="nm-app nm-drawer nm-configuration gap-0 bg-white"
+      className="nm-app nm-drawer nm-configuration nm-live-config gap-0 overflow-hidden bg-white"
       storageKey="nmgr-configuration-width" defaultWidth={620} fullScreen={expanded}
       showCloseButton={!busy}
       onEscapeKeyDown={event => {
@@ -55,41 +60,44 @@ export function LiveConfigurationSheet({ item, sources, rejection, stale, busy, 
       }}
       onInteractOutside={event => { if (busy) event.preventDefault(); }}
     >
-      <header className="shrink-0 border-b px-5 py-4 pr-12">
-        <SheetTitle>Tech Configuration</SheetTitle>
-        <SheetDescription className="mt-1 flex items-center gap-2">
-          <span className="truncate font-medium text-foreground" title={item.name}>{item.name}</span>
-          <span className="shrink-0">v{item.version}</span>
-          <span className="nm-badge shrink-0">{statusLabel(item.status)}</span>
+      <header className="shrink-0 border-b px-6 py-4 pr-12">
+        <SheetTitle className="font-sans text-lg font-semibold">Tech Configuration</SheetTitle>
+        <SheetDescription className="mt-1">
+          {expanded ? item.name : "Review the current revision before confirming this action."}
         </SheetDescription>
       </header>
-      <div className={expanded ? "flex min-h-0 flex-1 flex-col overflow-y-auto p-4" : "min-h-0 flex-1 space-y-5 overflow-y-auto p-5"}>
+      <div className="nm-config-editor" data-expanded={expanded} data-scanner={config.scannerType} spellCheck={false}>
         {!expanded && <>
-          {item.description && <div className="rounded-lg bg-muted/60 px-4 py-3">
-            <h3 className="text-xs font-semibold">Control intent</h3>
-            <p className="mt-1 max-h-28 overflow-auto whitespace-pre-wrap break-words text-sm">{item.description}</p>
-          </div>}
-          <div>
-            <label className="font-medium">Source
-              <select className="h-10 rounded-md border bg-background px-3 text-sm disabled:bg-muted" aria-label="Source"
-                value={provider} disabled={busy || !item.sourcePending}
-                onChange={event => { edit(); setProvider(event.target.value as Provider); }}>
-                {[...new Set([...sources, provider])].map(value => <option key={value}>{value}</option>)}
-              </select>
-            </label>
-            <p className="mt-1 text-xs text-muted-foreground">{item.sourcePending ? "The source will be fixed after saving." : "The assigned source is fixed for this request and its revisions."}</p>
-          </div>
+          <section className="nm-callout" aria-label="Guardrail revision">
+            <div className="flex items-start justify-between gap-3">
+              <strong className="text-sm">{item.name}</strong>
+              <span className="nm-badge shrink-0">{lifecycleStatusLabel(item.status, item.kind)}</span>
+            </div>
+            <p>Target v{item.version}.0 · Base {item.deployed == null ? "None" : "v" + item.deployed + ".0"}</p>
+            <dl className="nm-config-scope">
+              <div><dt>Control Unit</dt><dd>{item.unit || "ALL"}</dd></div>
+              <div><dt>Location</dt><dd>{locationLabel(item.location)}</dd></div>
+              <div><dt>Approver</dt><dd>{item.approver || "-"}</dd></div>
+            </dl>
+          </section>
+          {item.description && <section aria-label="Control Intent">
+            <h3 className="font-semibold">Control Intent</h3>
+            <p className="mt-1 max-h-28 overflow-auto whitespace-pre-wrap">{item.description}</p>
+          </section>}
         </>}
-        <UnifiedConfigForm config={config} sources={[]} onSources={() => {}} disabled={busy}
+        <UnifiedConfigForm autoVersion hideVersionDescription config={config} sources={[]} onSources={() => {}} disabled={busy}
           onChange={value => { edit(); setConfig(value); }}
-          customFormat={provider === "NeMo" ? "nemo-policy" : "prompt"} customSample={NEMO_POLICY_SAMPLE}
+          onPolicyMode={bothFormats ? setPolicy : undefined}
+          customFormat={policy ? "nemo-policy" : "prompt"} customSample={NEMO_POLICY_SAMPLE}
           contentError={config.content.trim() ? contentError : null}
           policyEditor={{ expanded, tools: <Button variant="outline" size="sm" onClick={() => setExpanded(!expanded)}>
             {expanded ? <><Minimize2 />Exit full screen</> : <><Maximize2 />Full screen</>}
           </Button> }} />
-        {versionError && <p role="alert" className="text-sm text-destructive">{expanded && "Exit full screen to edit the version. "}{versionError}</p>}
+        {config.scannerType === "regex" && <p className="nm-muted text-xs">
+          Enter a pattern such as <code>{String.raw`\bSECRET\b`}</code>. Each provider checks its own regex syntax.
+        </p>}
       </div>
-      <footer className="max-h-[45dvh] shrink-0 space-y-3 overflow-y-auto border-t bg-white px-5 py-4">
+      <footer className="max-h-[45dvh] shrink-0 space-y-3 overflow-y-auto border-t bg-white px-6 py-4">
         {stale ? <p role="alert">This record changed. Copy your edits and reopen Configure to review the latest version.</p>
           : summary && <div role="alert" className="rounded-lg bg-amber-50 p-3 text-sm break-words text-amber-950">
             <strong>{error ? "Save could not be confirmed." : "Saved locally. NeMo rejected the draft. Correct it and sync again."}</strong>
@@ -102,12 +110,14 @@ export function LiveConfigurationSheet({ item, sources, rejection, stale, busy, 
           <Button variant="outline" onClick={() => setConfirmClose(false)}>Keep editing</Button>
           <Button variant="destructive" onClick={onClose}>Discard</Button>
         </div> : <>
-          <p className="text-xs text-muted-foreground">{provider === "NeMo" ? "Sync saves an unpublished NeMo draft." : "Saves the F5 configuration in Marketplace. Release is a separate step."}</p>
           <div className="flex flex-wrap items-center justify-end gap-2">
+            {!stale && !summary && <p className="nm-muted mr-auto text-xs" aria-live="polite">After saving, <strong>Evaluate</strong> with {evaluationFor}.
+              {json && direction && !contentError && <> Direction from rules · {{ request: "Input", response: "Output", both: "Input and output" }[direction]}</>}
+            </p>}
             <Button variant="outline" disabled={busy} onClick={close}>Cancel</Button>
-            <Button disabled={busy || stale || !config.content.trim() || !!contentError || !!versionError}
-              onClick={() => { setError(""); void onSave(provider, config, setError); }}>
-              {busy ? provider === "NeMo" ? "Saving & syncing…" : "Saving…" : provider === "NeMo" ? "Save & Sync" : "Save configuration"}
+            <Button disabled={busy || stale || !config.content.trim() || !!contentError}
+              onClick={() => { if (direction) { setError(""); void onSave({ ...config, direction }, setError); } }}>
+              {busy ? "Saving…" : "Save configuration"}
             </Button>
           </div>
         </>}

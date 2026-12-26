@@ -52,13 +52,24 @@ it("advertises F5 without exposing the configured credential or forwarding it to
 });
 it("reports upstream hosts and flags loopback endpoints as local", async () => {
   const fetcher: typeof fetch = async () => Response.json({ userId: "user", role: "user", effectivePermissions: { policies: "write", guardrails: "write" } });
-  const localEnv = { ...env, F5_API_URL: "http://127.0.0.1:18098/backend/v1", MARKETPLACE_EVALUATION_URL: "http://127.0.0.1:18097/api/v1/evaluations" };
+  const localEnv = { ...env, F5_API_URL: "http://127.0.0.1:18098/backend/v1", MARKETPLACE_EVALUATION_URL: "http://127.0.0.1:18096/api/v1/evaluations" };
   const response = await nmgrApi(new Request("https://marketplace.internal/api/nmgr/workspace", { headers: { Authorization: "Bearer nemo-user-token" } }), localEnv, fetcher);
   expect(response.status).toBe(200);
   const value = await response.json();
   expect(value.upstreams.nemo).toEqual({ host: "nemo.internal", local: false });
   expect(value.upstreams.f5).toEqual({ host: "127.0.0.1:18098", local: true });
-  expect(value.upstreams.evaluation).toEqual({ host: "127.0.0.1:18097", local: true });
+  expect(value.upstreams.evaluation).toEqual({ host: "127.0.0.1:18096", local: true });
+});
+it("reports only NeMo and F5 upstreams during built-in evaluation", async () => {
+  const fetcher = vi.fn<typeof fetch>(async () => Response.json({ userId: "user", role: "user", effectivePermissions: { policies: "write", guardrails: "write" } }));
+  const active = { ...env, MARKETPLACE_EVALUATION_MODE: "mock", MARKETPLACE_EVALUATION_MOCK_AVAILABLE: "true",
+    MARKETPLACE_EVALUATION_URL: "https://evaluation.internal", MARKETPLACE_EVALUATION_TOKEN: "external-secret" };
+  const response = await nmgrApi(new Request("https://marketplace.internal/api/nmgr/workspace", { headers: { Authorization: "Bearer nemo-user-token" } }), active, fetcher);
+  expect(response.status).toBe(200);
+  const body = await response.json();
+  expect(body.upstreams).toEqual({ nemo: { host: "nemo.internal", local: false }, f5: { host: "f5.internal", local: false } });
+  expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual(["https://nemo.internal/api/v1/account/identity"]);
+  expect(JSON.stringify(body)).not.toContain("external-secret");
 });
 it("rejects User source selection at the API boundary", async () => {
   const { F5_API_URL, F5_API_TOKEN, ...nemoEnv } = env;
